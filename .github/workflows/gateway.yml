@@ -91,11 +91,15 @@ jobs:
           out="getsms-gateway.apk"
           cp build/app/outputs/flutter-apk/app-release.apk "$out"
           echo "file=gateway/$out" >> "$GITHUB_OUTPUT"
+          # get.sms (Changelog → Build new APK) reuses only release-signed builds.
+          if [ "${{ steps.sign.outputs.signed }}" = "true" ]; then echo release > signing.txt; else echo debug > signing.txt; fi
 
       - uses: actions/upload-artifact@v6
         with:
           name: getsms-gateway-apk
-          path: ${{ steps.apk.outputs.file }}
+          path: |
+            ${{ steps.apk.outputs.file }}
+            gateway/signing.txt
 
       - name: Publish as gateway-latest
         if: >-

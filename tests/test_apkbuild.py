@@ -54,18 +54,21 @@ def push_run(sha: str) -> dict:
             "html_url": "u", "event": "push", "created_at": "2026-01-01T00:00:00Z"}
 
 
-def artifact_zip() -> bytes:
+def artifact_zip(signing: str | None = "release") -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("getsms-gateway.apk", fake_apk())
+        if signing:
+            z.writestr("signing.txt", signing + "\n")
     return buf.getvalue()
 
 
 class FakeGitHub:
     """Runs the test gives it; a dispatch adds a run that completes on the next look."""
 
-    def __init__(self, runs=(), dispatch_sha=None, conclusion="success"):
+    def __init__(self, runs=(), dispatch_sha=None, conclusion="success", signing=None):
         self.runs = list(runs)
+        self.signing = signing or {}  # run id -> what signing.txt says (default release)
         self.calls = []
         self.dispatch_sha = dispatch_sha
         self.conclusion = conclusion
@@ -94,9 +97,12 @@ class FakeGitHub:
                 out.append(r)
             return httpx.Response(200, json={"workflow_runs": out})
         if p.endswith("/artifacts"):
-            return httpx.Response(200, json={"artifacts": [{"id": 7, "name": "getsms-gateway-apk", "expired": False}]})
+            run_id = int(p.split("/runs/")[1].split("/")[0])
+            return httpx.Response(200, json={"artifacts": [{"id": run_id, "name": "getsms-gateway-apk",
+                                                            "expired": False}]})
         if p.endswith("/zip"):
-            return httpx.Response(200, content=artifact_zip())
+            art_id = int(p.split("/artifacts/")[1].split("/")[0])
+            return httpx.Response(200, content=artifact_zip(self.signing.get(art_id, "release")))
         return httpx.Response(404)
 
     def client(self):
@@ -173,3 +179,29 @@ def _tmp_apk():
     with open(fd, "wb") as fh:
         fh.write(fake_apk())
     return Path(name)
+
+
+def test_a_debug_signed_build_is_built_again(repo):
+    """CI builds from before the release key: not reused, a new (signed) build is made."""
+    work, push, first = repo
+    gh = FakeGitHub(runs=[push_run(first)], dispatch_sha=first, signing={1: "debug"})
+    a = apkbuild.run_build("owner", client=gh.client())
+    assert ("POST", "/repos/getgroupmy/get.sms/actions/workflows/gateway.yml/dispatches") in gh.calls
+    assert a["run_number"] == 12 and a["signing"] == "release"
+    assert apkbuild.status()["needs_build"] is False
+
+
+def test_temporary_key_asks_for_a_signed_build(repo):
+    work, push, first = repo
+    gh = FakeGitHub(runs=[push_run(first)], dispatch_sha=first, signing={1: "debug", 99: "debug"})
+    a = apkbuild.run_build("owner", client=gh.client())
+    assert a["signing"] == "debug", "with no release key the new build is debug too, and it is used"
+    s = apkbuild.status()
+    assert s["needs_build"] is True and "temporary key" in s["reason"]
+
+
+def test_older_runs_without_signing_txt_count_as_unknown(repo):
+    work, push, first = repo
+    gh = FakeGitHub(runs=[push_run(first)], dispatch_sha=first, signing={1: None})
+    a = apkbuild.run_build("owner", client=gh.client())
+    assert a["run_number"] == 12, "not known to be release-signed: built again"

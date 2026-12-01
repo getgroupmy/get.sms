@@ -648,7 +648,8 @@ async function loadAppBuild() {
   const s = await api("/apk/build");
   const a = s.apk, b = s.build || {};
   const busy = ["starting", "queued", "building", "downloading"].includes(b.state);
-  const built = a ? (a.commit ? `built from ${a.commit}${a.run_number ? ` (run #${a.run_number})` : ""}` : "uploaded by hand") : "";
+  const signed = a && a.signing === "release" ? ", release-signed" : a && a.commit ? ", signed with a temporary key" : "";
+  const built = a ? (a.commit ? `built from ${a.commit}${a.run_number ? ` (run #${a.run_number})` : ""}${signed}` : "uploaded by hand") : "";
   $("appstate").replaceChildren(
     a ? `On the download page: ${(a.size / 1048576).toFixed(1)} MB, ${built}, added ${when(a.uploaded_at)}. ` : "No APK on the download page yet. ",
     s.needs_build === true ? pill("new build needed", "queued") : s.needs_build === false ? pill("up to date", "sent") : pill("unknown", "expired"),
