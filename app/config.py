@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     retention_days: int = 30  # message and inbox text is erased after this (0 = keep)
     webhook_timeout_seconds: float = 10.0
     public_url: str = "https://sms.getcdn.link"
+    # Where "Fetch from GitHub" gets the Gateway APK (Phones → Gateway app); empty: upload only.
+    apk_source_url: str = "https://github.com/getgroupmy/get.sms/releases/download/gateway-latest/getsms-gateway.apk"
     cors_origins: str = ""  # comma separated; empty = no CORS
 
     @field_validator("admin_token")

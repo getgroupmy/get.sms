@@ -21,6 +21,7 @@ a Cloudflare tunnel to a `*.getcdn.link` hostname).
 | **Priority** | OTP first, then transactional and support, then marketing |
 | **Limits** | Per-app daily limit; one OTP per number every 30 s; messages expire if no phone sent them in time |
 | **Privacy** | Message text encrypted at rest (AES-256-GCM), erased 30 days after it is finished; API keys, device keys and pairing codes stored as hashes only |
+| **App download** | `https://sms.getcdn.link/app`: a QR code and a download button for the Gateway APK, to open on the phone itself. Owners upload the APK in Phones → Gateway app (or fetch it from the GitHub release) |
 | **Console** | Overview, Phones (pair, pause, remove), Apps (keys, webhooks, phones, limits), Messages (search, cancel, retry), Inbox, Send, Users and roles, Audit, Changelog |
 | **Updates** | Changelog tab: every version the server has run, and for owners a one-tap update (pull, install, check the new version starts, roll back if not, restart), as in get.ekyc |
 
@@ -168,11 +169,18 @@ compose service.
 
 ## Gateway phones
 
-The app is in [`gateway/`](gateway/README.md). Every push to `main` builds it and, with a release key
-in the repository's secrets, publishes it as the `gateway-latest` release:
-`https://github.com/getgroupmy/get.sms/releases/download/gateway-latest/getsms-gateway.apk`.
+The app is in [`gateway/`](gateway/README.md). Every push to `main` builds it (the APK is in the
+run's artifacts) and, with a release key in the repository's secrets, publishes it as the
+`gateway-latest` release.
 
-1. Install the APK on an Android 8+ phone with a SIM (allow "install unknown apps" once).
+Phones install it from **`https://sms.getcdn.link/app`**: a QR code to scan with the phone, and a
+download button on the phone itself. get.sms serves the APK from its own data folder. An owner adds
+it in the console under **Phones → Gateway app**: **Upload APK**, or **Fetch from GitHub** once the
+release is published (`SMS_APK_SOURCE_URL`). Uploads must be a real APK, and every upload is in the
+audit trail. Only owners can upload, because every gateway phone installs what is there.
+
+1. Open `https://sms.getcdn.link/app` on an Android 8+ phone with a SIM (or scan its QR), tap
+   **Download the app** and install it (allow "install unknown apps" for the browser once).
 2. Type the pairing code from **Phones**. The server field is `https://sms.getcdn.link` unless you
    change it (plain `http://` is accepted only for a LAN address, for testing).
 3. Allow SMS, phone and notifications, and **unrestricted battery use**, or Android pauses the
@@ -261,4 +269,5 @@ The gateway app: `cd gateway && flutter test` (see [`gateway/README.md`](gateway
 | `app/static/admin.html`, `guide.html` | The console and the integration guide |
 | `app/system.py` | Version, one-tap update and the changelog |
 | `scripts/install_macos.sh` | Native install on a Mac as a startup service |
+| `app/apk.py`, `app/routers/download.py`, `app/static/app.html` | The Gateway app download page (`/app`) |
 | `gateway/` | The Android Gateway app (Flutter + Kotlin) |

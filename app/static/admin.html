@@ -35,9 +35,9 @@
   label { display:block; font-size:12px; color:var(--mute); margin:10px 0 4px; }
   label.check { display:flex; gap:8px; align-items:center; font-size:14px; color:var(--ink); }
   label.check input { width:auto; }
-  button.btn { font:inherit; font-weight:600; padding:7px 13px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button.btn, label.btn { display:inline-block; font:inherit; font-weight:600; padding:7px 13px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
   button.btn:disabled { opacity:.5; cursor:default; }
-  button.primary { background:var(--brand); border-color:var(--brand); color:#fff; }
+  .btn.primary { background:var(--brand); border-color:var(--brand); color:#fff; }
   button.danger { color:var(--bad); }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; }
   .stats { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px; }
@@ -118,6 +118,22 @@
       <div id="pairOut" class="secret hide"></div>
     </div>
     <div class="card"><h2>Phones</h2><div class="scroll"><table id="phones"></table></div></div>
+    <div class="card">
+      <h2>Gateway app</h2>
+      <div class="bar" style="align-items:flex-start;gap:20px">
+        <a id="apkQrLink" target="_blank" rel="noopener"><img id="apkQr" alt="QR code for the download page" width="160" height="160" style="background:#fff;border-radius:8px;padding:4px"></a>
+        <div style="flex:1 1 260px">
+          <p class="mute" style="margin-top:0">Scan with the Android phone, or open <a id="apkPage" target="_blank" rel="noopener"></a> on it, to download and install the app.</p>
+          <p id="apkInfo"></p>
+          <div class="bar hide" id="apkOwner">
+            <label class="btn primary" style="margin:0">Upload APK<input type="file" id="apkFile" accept=".apk,application/vnd.android.package-archive" class="hide"></label>
+            <button class="btn" id="apkFetch">Fetch from GitHub</button>
+            <button class="btn danger hide" id="apkDel">Remove</button>
+          </div>
+          <div id="apkMsg" class="mute"></div>
+        </div>
+      </div>
+    </div>
   </section>
 
   <section id="tab-apps" class="tab hide">
@@ -356,7 +372,8 @@ $("pairBtn").onclick = async () => {
     out.replaceChildren(h("div", { class: "code" }, r.code),
       h("p", { class: "mute" }, `Type this into the gateway app before ${new Date(r.expires_at).toLocaleTimeString()}. Server: `,
         h("span", { class: "mono" }, r.server || location.origin)),
-      h("p", { class: "mute" }, "One live code at a time: a new code replaces this one."));
+      h("p", { class: "mute" }, "One live code at a time: a new code replaces this one."),
+      h("p", { class: "mute" }, "App not installed on the phone yet? Scan the QR under Gateway app below."));
     const t = setInterval(async () => {
       if (tab !== "phones") return clearInterval(t);
       await loadPhones();
@@ -364,7 +381,41 @@ $("pairBtn").onclick = async () => {
     }, 5000);
   } catch (e) { notice("Could not make a code", h("p", {}, e.message)); }
 };
+async function loadApk() {
+  const r = await api("/apk");
+  $("apkQr").src = "/app/qr.svg"; $("apkQrLink").href = r.page_url;
+  $("apkPage").href = r.page_url; $("apkPage").textContent = r.page_url;
+  const a = r.apk;
+  $("apkInfo").textContent = a ? `Available: ${(a.size / 1048576).toFixed(1)} MB, added ${when(a.uploaded_at)}${a.by ? " by " + a.by : ""} · SHA-256 ${(a.sha256 || "").slice(0, 16)}…`
+    : "No app here yet: phones that open the page are told it is not available.";
+  $("apkInfo").className = a ? "" : "err";
+  $("apkOwner").classList.toggle("hide", !may("system.update"));
+  $("apkDel").classList.toggle("hide", !a);
+  $("apkFetch").classList.toggle("hide", !r.source_url);
+}
+$("apkFile").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  $("apkMsg").textContent = `Uploading ${(f.size / 1048576).toFixed(1)} MB…`;
+  try {
+    const r = await fetch("/admin/api/apk", { method: "PUT", body: f, headers: { ...(token ? { "X-Admin-Token": token } : {}), "Content-Type": "application/vnd.android.package-archive" } });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    $("apkMsg").textContent = "Uploaded. Phones can download it now.";
+  } catch (err) { $("apkMsg").textContent = "Not uploaded: " + err.message; }
+  loadApk();
+};
+$("apkFetch").onclick = async () => {
+  $("apkMsg").textContent = "Fetching the latest release from GitHub…"; $("apkFetch").disabled = true;
+  try { await api("/apk/fetch", { method: "POST" }); $("apkMsg").textContent = "Fetched. Phones can download it now."; }
+  catch (e) { $("apkMsg").textContent = "Not fetched: " + e.message; }
+  $("apkFetch").disabled = false; loadApk();
+};
+$("apkDel").onclick = async () => {
+  if (!await ask("Remove the app?", "Phones opening the download page are told it is not available until you add it again.", "Remove", true)) return;
+  await api("/apk", { method: "DELETE" }); $("apkMsg").textContent = ""; loadApk();
+};
 async function loadPhones() {
+  loadApk().catch(e => { $("apkInfo").textContent = e.message; });
   devicesCache = (await api("/devices")).devices;
   const manage = may("devices.manage");
   tbl($("phones"), ["Phone", "SIM", "State", "Last seen", "App", "Sent / failed / received", ""], devicesCache.map(d => h("tr", {},

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, HttpUrl
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -435,3 +435,46 @@ def change_log(_: str = Depends(require_admin)):
     """Every signed-in user may read what changed; only owners update."""
     from .. import system
     return {"current": system.version(), "entries": system.changelog()}
+
+
+# --- the Gateway app phones download (/app) ---------------------------------------------------
+def _apk_out() -> dict:
+    from .. import apk
+    base = service.get_settings().public_url.rstrip("/")
+    return {"apk": apk.info(), "page_url": f"{base}/app", "apk_url": f"{base}/app/{apk.FILENAME}",
+            "source_url": service.get_settings().apk_source_url or None}
+
+
+@router.get("/apk")
+def apk_status(_: Ctx = Depends(need("devices.view"))):
+    return _apk_out()
+
+
+@router.put("/apk")
+async def apk_upload(request: Request, ctx: Ctx = Depends(need("system.update"))):
+    """The APK file as the request body. Owners only: every gateway phone installs what is here."""
+    from .. import apk
+    try:
+        a = await apk.save_upload(request.stream(), ctx.username or "token")
+    except apk.ApkError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    audit(None, ctx.actor, "apk.uploaded", detail=f"{a['size']} bytes, sha256 {a['sha256'][:16]}")
+    return _apk_out()
+
+
+@router.post("/apk/fetch")
+def apk_fetch(ctx: Ctx = Depends(need("system.update"))):
+    from .. import apk
+    try:
+        a = apk.fetch(ctx.username or "token")
+    except apk.ApkError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    audit(None, ctx.actor, "apk.fetched", detail=f"{a['size']} bytes, sha256 {a['sha256'][:16]}")
+    return _apk_out()
+
+
+@router.delete("/apk", status_code=204)
+def apk_delete(ctx: Ctx = Depends(need("system.update"))):
+    from .. import apk
+    apk.remove()
+    audit(None, ctx.actor, "apk.removed")
