@@ -307,4 +307,92 @@ void main() {
     expect(engine.stopReason, isNull);
     expect(engine.state, GatewayState.online);
   });
+
+  group('in-app updates', () {
+    const sha = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    Map<String, Object?> offer(int code, String install) => {
+      'version_code': code,
+      'version_name': '1.1.$code',
+      'url': 'https://sms.test/app/getsms-gateway.apk',
+      'sha256': sha,
+      'install': install,
+    };
+
+    GatewayEngine withBuild(int? build) => GatewayEngine(
+      backend: server,
+      platform: phone,
+      config: () => const GatewayConfig(deviceId: 'install-1'),
+      appBuild: build,
+      schedule: false,
+      now: () => now,
+    );
+
+    test('sends its build; installs a newer app by itself when quiet (auto), once', () async {
+      engine.dispose();
+      engine = withBuild(3);
+      server.update = offer(5, 'auto');
+      await engine.start();
+      expect(server.appBuilds.last, 3);
+      expect(engine.update?.versionCode, 5);
+      await pumpEventQueue();
+      expect(phone.installs, [('https://sms.test/app/getsms-gateway.apk', sha)]);
+      expect(engine.updateStatus, contains('Installing 1.1.5 (5)'));
+      now = now.add(const Duration(minutes: 1));
+      await engine.tick();
+      await pumpEventQueue();
+      expect(phone.installs, hasLength(1), reason: 'not again every minute');
+      now = now.add(const Duration(minutes: 31));
+      await engine.tick();
+      await pumpEventQueue();
+      expect(phone.installs, hasLength(2), reason: 'tried again after half an hour (nobody tapped Update)');
+    });
+
+    test('waits until no SMS is in hand', () async {
+      engine.dispose();
+      engine = withBuild(3);
+      server.update = offer(5, 'auto');
+      server.failReports = Exception('offline');
+      server.queue.add(const SmsJob(id: 'j1', channel: 'otp', to: '+60123456789', body: 'x'));
+      await engine.start();
+      await pumpEventQueue();
+      expect(phone.installs, isEmpty, reason: 'a sent SMS is not reported yet');
+      server.failReports = null;
+      now = now.add(const Duration(seconds: 10));
+      await engine.tick();
+      await pumpEventQueue();
+      expect(server.reports.single.$1, 'j1');
+      expect(phone.installs, hasLength(1));
+    });
+
+    test('manual: only offered; an older or same build is ignored', () async {
+      engine.dispose();
+      engine = withBuild(5);
+      server.update = offer(5, 'now');
+      await engine.start();
+      expect(engine.update, isNull);
+      server.update = offer(6, 'manual');
+      now = now.add(const Duration(minutes: 2));
+      await engine.tick();
+      await pumpEventQueue();
+      expect(engine.update?.versionCode, 6);
+      expect(phone.installs, isEmpty);
+      phone.installAnswer = (UpdateOutcome.needsPermission, null);
+      expect(await engine.installUpdate(), UpdateOutcome.needsPermission);
+      expect(engine.updateStatus, contains('Install unknown apps'));
+    });
+
+    test('Android refusing the update later is shown', () async {
+      phone.updateFailed!('INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match');
+      expect(engine.updateStatus, contains('signatures do not match'));
+      expect(engine.log.entries.first.kind, GatewayLogKind.error);
+    });
+
+    test('a bad offer is ignored', () {
+      expect(AppUpdate.fromMap({'version_code': 5, 'url': 'https://x/app.apk', 'sha256': 'short'}), isNull);
+      expect(AppUpdate.fromMap({'version_code': 5, 'url': 'ftp://x/a', 'sha256': sha}), isNull);
+      expect(AppUpdate.fromMap({'version_code': 0, 'url': 'https://x/a', 'sha256': sha}), isNull);
+      expect(AppUpdate.fromMap(null), isNull);
+      expect(AppUpdate.fromMap(offer(7, 'weird'))?.install, UpdateInstall.manual);
+    });
+  });
 }

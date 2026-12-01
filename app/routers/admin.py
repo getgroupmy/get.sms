@@ -64,7 +64,8 @@ def _device_out(d: Device) -> dict:
     return {"id": d.id, "label": d.label, "sim_number": d.sim_number, "app_version": d.app_version,
             "enabled": d.enabled, "online": service.is_online(d), "last_seen_at": iso(d.last_seen_at),
             "paired_by": d.paired_by, "created_at": iso(d.created_at), "sent": d.sent_count,
-            "failed": d.failed_count, "received": d.received_count}
+            "failed": d.failed_count, "received": d.received_count, "app_build": d.app_build,
+            "update_available": service.app_update_for(d) is not None, "update_requested": d.update_requested}
 
 
 @router.get("/devices")
@@ -101,6 +102,19 @@ def edit_device(device_id: str, body: DeviceEdit, db: Session = Depends(get_db),
     if body.enabled is not None:
         d.enabled = body.enabled
     audit(db, ctx.actor, "device.edited", d.id, body.model_dump_json(exclude_none=True))
+    return _device_out(d)
+
+
+@router.post("/devices/{device_id}/update")
+def request_app_update(device_id: str, db: Session = Depends(get_db), ctx: Ctx = Depends(need("devices.manage"))):
+    """The phone installs the app on /app at its next check-in (within a minute while online)."""
+    d = db.get(Device, device_id)
+    if d is None:
+        raise HTTPException(404, "phone not found")
+    if service.app_update_for(d) is None:
+        raise HTTPException(409, "this phone already has the app on the download page (or there is none)")
+    d.update_requested = True
+    audit(db, ctx.actor, "device.update_requested", d.id, d.label)
     return _device_out(d)
 
 

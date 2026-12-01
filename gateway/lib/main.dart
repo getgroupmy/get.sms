@@ -13,6 +13,7 @@ Future<void> main() async {
   final settings = await GatewaySettings.load();
   final platform = MethodChannelSmsPlatform();
   final permissions = PluginGatewayPermissions();
+  final appBuild = await platform.appBuild();
   // Made here, not by the screen: Android may run this with no screen at all
   // (the service brings the gateway back after a restart or the app being
   // ended), and the gateway runs on after the screen is closed.
@@ -21,6 +22,7 @@ Future<void> main() async {
     platform: platform,
     config: settings.config,
     appVersion: gatewayVersion,
+    appBuild: appBuild,
   );
   final keeper = GatewayKeeper(
     engine: engine,

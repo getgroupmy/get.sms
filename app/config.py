@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     # Changelog → Build new APK: GitHub Actions builds the Gateway app; get.sms downloads the result.
     # A fine-grained token for this repository with Actions: read and write. Empty: no builds.
     github_token: str = ""
+    # In-app updates: phones install a newer Gateway app from /app by themselves when quiet.
+    # False: they only offer it (a button in the app), or update when asked from the console.
+    app_auto_update: bool = True
     github_repo: str = "getgroupmy/get.sms"
     apk_workflow: str = "gateway.yml"
     cors_origins: str = ""  # comma separated; empty = no CORS

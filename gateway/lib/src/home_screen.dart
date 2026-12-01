@@ -167,6 +167,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             const SizedBox(height: 12),
             _phoneCard(context),
             const SizedBox(height: 12),
+            _AppUpdateCard(engine: e, platform: widget.platform),
+            const SizedBox(height: 12),
             _StatsRow(stats: e.stats),
             const SizedBox(height: 12),
             _LogCard(entries: e.log.entries),
@@ -425,6 +427,107 @@ class _LogCard extends StatelessWidget {
                   title: Text(e.text),
                   trailing: Text(time(e.at.toLocal()), style: t.textTheme.bodySmall),
                 ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// This app's version, and a newer one when the server offers it (in-app updates).
+class _AppUpdateCard extends StatefulWidget {
+  const _AppUpdateCard({required this.engine, required this.platform});
+
+  final GatewayEngine engine;
+  final SmsPlatform platform;
+
+  @override
+  State<_AppUpdateCard> createState() => _AppUpdateCardState();
+}
+
+class _AppUpdateCardState extends State<_AppUpdateCard> with WidgetsBindingObserver {
+  bool? _canInstall;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _check();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Back from Android's settings: the switch may have changed.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _check();
+  }
+
+  Future<void> _check() async {
+    bool can;
+    try {
+      can = await widget.platform.canInstallUpdates();
+    } catch (_) {
+      can = false;
+    }
+    if (mounted) setState(() => _canInstall = can);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    final e = widget.engine;
+    final u = e.update;
+    final current = 'Version ${e.appVersion ?? '?'}${e.appBuild == null ? '' : ' (${e.appBuild})'}';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('App', style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            Text(
+              u == null ? '$current · up to date' : '$current · ${u.label} is available',
+              key: const ValueKey('app-version'),
+            ),
+            if (e.updateStatus != null) ...[
+              const SizedBox(height: 6),
+              Text(e.updateStatus!, key: const ValueKey('update-status'), style: t.textTheme.bodySmall),
+            ],
+            if (_canInstall == false) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Allow this app to install its own updates, once ("Install unknown apps").',
+                style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  key: const ValueKey('allow-updates'),
+                  onPressed: () => widget.platform.openInstallSettings(),
+                  child: const Text('Allow app updates'),
+                ),
+              ),
+            ],
+            if (u != null) ...[
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                key: const ValueKey('update-now'),
+                onPressed: e.updating
+                    ? null
+                    : () async {
+                        await e.installUpdate();
+                        await _check();
+                      },
+                icon: const Icon(Icons.system_update),
+                label: Text(e.updating ? 'Updating…' : 'Update to ${u.label}'),
+              ),
+            ],
           ],
         ),
       ),

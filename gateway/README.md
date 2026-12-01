@@ -31,6 +31,14 @@ publishes on every change to `main` once a release key is set.
 While online it shows an ongoing notification. It comes back by itself after a restart, an app
 update or being swiped away, as long as it was left on and battery use is unrestricted.
 
+## Updates
+
+The app updates itself from the get.sms server's download page (`lib/src/engine.dart`, `AppUpdater.kt`):
+- **Knowing an update exists:** each heartbeat sends this app's versionCode, and the server answers with a newer one when there is one.
+- **Installing:** when no SMS is in hand, the app downloads it, checks its SHA-256 and installs it with Android's PackageInstaller. From Android 12, after the first self-update, no tap is needed.
+- **Allowing it:** the first time, allow "Install unknown apps" from the app's **Allow app updates** button.
+- **Signing:** builds must be signed with the same release key (`scripts/setup_signing_key.sh`).
+
 ## How it works
 
 - `lib/src/engine.dart`: the loop. A heartbeat every minute, then every 5 s while busy (easing to

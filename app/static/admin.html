@@ -393,7 +393,7 @@ async function loadApk() {
   $("apkQr").src = "/app/qr.svg"; $("apkQrLink").href = r.page_url;
   $("apkPage").href = r.page_url; $("apkPage").textContent = r.page_url;
   const a = r.apk;
-  $("apkInfo").textContent = a ? `Available: ${(a.size / 1048576).toFixed(1)} MB, added ${when(a.uploaded_at)}${a.by ? " by " + a.by : ""} · SHA-256 ${(a.sha256 || "").slice(0, 16)}…`
+  $("apkInfo").textContent = a ? `Available: version ${a.version_name || "?"} (${a.version_code || "?"}), ${(a.size / 1048576).toFixed(1)} MB, added ${when(a.uploaded_at)}${a.by ? " by " + a.by : ""} · SHA-256 ${(a.sha256 || "").slice(0, 16)}…`
     : "No app here yet: phones that open the page are told it is not available.";
   $("apkInfo").className = a ? "" : "err";
   $("apkOwner").classList.toggle("hide", !may("system.update"));
@@ -428,13 +428,21 @@ async function loadPhones() {
   tbl($("phones"), ["Phone", "SIM", "State", "Last seen", "App", "Sent / failed / received", ""], devicesCache.map(d => h("tr", {},
     h("td", {}, h("div", {}, d.label || ""), h("div", { class: "mute mono" }, d.id)),
     h("td", { class: "nowrap" }, d.sim_number || ""), h("td", {}, phoneState(d)),
-    h("td", { class: "nowrap" }, ago(d.last_seen_at)), h("td", {}, d.app_version || ""),
+    h("td", { class: "nowrap" }, ago(d.last_seen_at)),
+    h("td", {}, h("div", { class: "nowrap" }, (d.app_version || "") + (d.app_build ? ` (${d.app_build})` : "")),
+      d.update_requested ? pill("updating", "queued") : d.update_available ? pill("update available", "queued") : ""),
     h("td", {}, `${d.sent} / ${d.failed} / ${d.received}`),
     h("td", { class: "acts" }, manage ? [
+      d.update_available && !d.update_requested ? h("button", { class: "btn primary", onclick: () => updatePhone(d) }, "Update app") : "",
       h("button", { class: "btn", onclick: () => renamePhone(d) }, "Edit"),
       h("button", { class: "btn", onclick: () => api(`/devices/${d.id}`, { method: "PATCH", body: { enabled: !d.enabled } }).then(loadPhones) }, d.enabled ? "Pause" : "Resume"),
       h("button", { class: "btn danger", onclick: () => removePhone(d) }, "Remove")] : ""))),
     "No phone paired yet.");
+}
+async function updatePhone(d) {
+  if (!await ask("Update the app on this phone?", `${d.label || d.id} installs the Gateway app from the download page at its next check-in (within a minute while online), then carries on. The first time, someone has to tap Update on the phone.`, "Update")) return;
+  await api(`/devices/${d.id}/update`, { method: "POST" }).catch(e => notice("Not requested", h("p", {}, e.message)));
+  loadPhones();
 }
 function renamePhone(d) {
   const f = $("dlgForm");

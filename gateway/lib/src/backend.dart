@@ -13,7 +13,13 @@ import 'settings.dart';
 abstract class GatewayBackend {
   /// Says this phone is here and can send SMS; returns its device id and the
   /// longest quiet wait between asks the server set.
-  Future<GatewayHeartbeat> heartbeat({required String deviceId, String? label, String? simNumber, String? appVersion});
+  Future<GatewayHeartbeat> heartbeat({
+    required String deviceId,
+    String? label,
+    String? simNumber,
+    String? appVersion,
+    int? appBuild,
+  });
 
   /// The next jobs routed to this gateway, marked as sending.
   Future<List<SmsJob>> claim(String device, {int limit = 10});
@@ -71,8 +77,14 @@ class HttpGatewayBackend implements GatewayBackend {
     String? label,
     String? simNumber,
     String? appVersion,
+    int? appBuild,
   }) async {
-    final row = await _post('heartbeat', {'label': label, 'sim_number': simNumber, 'app_version': appVersion});
+    final row = await _post('heartbeat', {
+      'label': label,
+      'sim_number': simNumber,
+      'app_version': appVersion,
+      'app_build': appBuild,
+    });
     final hb = GatewayHeartbeat.fromRow(row);
     if (hb.device.isEmpty) throw GatewayHttpException(500, 'NOT_A_GATEWAY');
     return hb;

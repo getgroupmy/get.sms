@@ -81,7 +81,9 @@ jobs:
           PROPS
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
-      - run: flutter build apk --release
+      # Every build gets a higher versionCode (the run number), so phones and
+      # get.sms see it as newer: in-app updates install only newer builds.
+      - run: flutter build apk --release --build-number=${{ github.run_number }}
 
       - name: Name the APK
         id: apk

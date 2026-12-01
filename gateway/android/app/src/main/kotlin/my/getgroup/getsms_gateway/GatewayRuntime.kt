@@ -33,6 +33,11 @@ object GatewayRuntime {
 
     private var methods: MethodChannel? = null
 
+    /** An install that failed after it was handed to Android: tell the Dart side, if running. */
+    fun updateResult(result: Map<String, Any?>) {
+        methods?.invokeMethod("updateResult", result)
+    }
+
     /** The engine, started (running the app's main()) on first use. Main thread only. */
     fun engine(context: Context): FlutterEngine {
         FlutterEngineCache.getInstance().get(ENGINE_ID)?.let { return it }
@@ -93,6 +98,26 @@ object GatewayRuntime {
                     "stopService" -> {
                         GatewayService.stop(app)
                         result.success(null)
+                    }
+                    "appBuild" -> result.success(AppUpdater.versionCode(app))
+                    "canInstallUpdates" -> result.success(AppUpdater.canInstall(app))
+                    "openInstallSettings" -> {
+                        try {
+                            AppUpdater.openInstallSettings(app)
+                        } catch (_: Exception) {
+                        }
+                        result.success(null)
+                    }
+                    "installUpdate" -> {
+                        val url = call.argument<String>("url")
+                        val sha = call.argument<String>("sha256")
+                        if (url.isNullOrBlank() || sha.isNullOrBlank()) {
+                            result.success(mapOf("status" to "failed", "error" to "No address or checksum."))
+                        } else {
+                            AppUpdater.install(app, url, sha) { status, error ->
+                                result.success(mapOf("status" to status, "error" to error))
+                            }
+                        }
                     }
                     "batteryOptimized" -> {
                         val pm = app.getSystemService(PowerManager::class.java)

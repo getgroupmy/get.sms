@@ -5,10 +5,11 @@ import zipfile
 from tests.conftest import ADMIN
 
 
-def fake_apk() -> bytes:
+def fake_apk(version_code: int = 5, package: str = "my.getgroup.getsms_gateway") -> bytes:
+    from tests.axml import manifest
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("AndroidManifest.xml", b"\x03\x00manifest")
+        z.writestr("AndroidManifest.xml", manifest(package, version_code, f"1.1.{version_code}"))
         z.writestr("classes.dex", b"dex\n035\x00")
     return buf.getvalue()
 
@@ -73,3 +74,10 @@ def test_fetch_when_not_published_explains(client, monkeypatch):
     r = client.post("/admin/api/apk/fetch", headers=ADMIN)
     assert r.status_code == 409 and "not published there yet" in r.json()["detail"]
     assert apk.FILENAME == "getsms-gateway.apk"
+
+
+def test_upload_reads_the_version_and_refuses_another_app(client):
+    r = client.put("/admin/api/apk", content=fake_apk(7), headers=ADMIN)
+    assert r.json()["apk"]["version_code"] == 7 and r.json()["apk"]["version_name"] == "1.1.7"
+    other = client.put("/admin/api/apk", content=fake_apk(8, package="com.example.other"), headers=ADMIN)
+    assert other.status_code == 422 and "not the get.sms Gateway" in other.json()["detail"]

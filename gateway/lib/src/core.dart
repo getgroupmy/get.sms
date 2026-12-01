@@ -159,16 +159,105 @@ Duration? pollQuietMaxFrom(Object? seconds) {
 /// What the server answers a heartbeat with: this phone's device row id, and
 /// the longest quiet wait the admin set (null: not said, or not valid).
 class GatewayHeartbeat {
-  const GatewayHeartbeat(this.device, {this.pollQuietMax});
+  const GatewayHeartbeat(this.device, {this.pollQuietMax, this.update});
 
-  /// Reads the heartbeat RPC's row; [device] is empty when it has no id.
+  /// Reads the heartbeat's answer; [device] is empty when it has no id.
   factory GatewayHeartbeat.fromRow(Object? row) => GatewayHeartbeat(
     row is Map ? '${row['id'] ?? ''}' : '',
     pollQuietMax: row is Map ? pollQuietMaxFrom(row['poll_max_seconds']) : null,
+    update: row is Map ? AppUpdate.fromMap(row['update']) : null,
   );
 
   final String device;
   final Duration? pollQuietMax;
+
+  /// A newer Gateway app the server offers (null: this one is the latest).
+  final AppUpdate? update;
+}
+
+/// How the server wants a newer app installed.
+enum UpdateInstall {
+  /// The console asked: install at once.
+  now,
+
+  /// Install by itself at a quiet moment.
+  auto,
+
+  /// Only offer it: the person holding the phone taps Update.
+  manual,
+}
+
+/// A newer Gateway app on the server's download page (heartbeat's `update`).
+class AppUpdate {
+  const AppUpdate({
+    required this.versionCode,
+    required this.url,
+    required this.sha256,
+    this.versionName,
+    this.size,
+    this.install = UpdateInstall.manual,
+  });
+
+  final int versionCode;
+  final String? versionName;
+  final String url;
+
+  /// Checked before installing: a changed or broken download is never installed.
+  final String sha256;
+  final int? size;
+  final UpdateInstall install;
+
+  String get label => versionName == null ? 'build $versionCode' : '$versionName ($versionCode)';
+
+  /// Null for anything that is not a usable offer (an https URL, a SHA-256). Pure.
+  static AppUpdate? fromMap(Object? m) {
+    if (m is! Map) return null;
+    final code = m['version_code'];
+    final url = '${m['url'] ?? ''}';
+    final sha = '${m['sha256'] ?? ''}'.toLowerCase();
+    final u = Uri.tryParse(url);
+    if (code is! num || code <= 0 || u == null || !(u.scheme == 'https' || u.scheme == 'http') || u.host.isEmpty) {
+      return null;
+    }
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(sha)) return null;
+    return AppUpdate(
+      versionCode: code.toInt(),
+      versionName: m['version_name'] is String ? m['version_name'] as String : null,
+      url: url,
+      sha256: sha,
+      size: (m['size'] as num?)?.toInt(),
+      install: switch (m['install']) {
+        'now' => UpdateInstall.now,
+        'auto' => UpdateInstall.auto,
+        _ => UpdateInstall.manual,
+      },
+    );
+  }
+}
+
+/// What the phone's side answered when asked to install an update.
+enum UpdateOutcome {
+  /// Handed to Android; the app restarts as the new version (or Android asks first).
+  installing,
+
+  /// "Install unknown apps" is off for this app: the person must allow it once.
+  needsPermission,
+
+  /// Not installed (download failed, checksum wrong, refused); see the error.
+  failed,
+}
+
+/// Whether an offer should be installed now, by itself. Pure.
+///
+/// [now]: the console asked: at once, but not more than every 5 minutes.
+/// [auto]: once per version every 30 minutes, so a refused install
+/// (Android asked and nobody tapped) is not repeated every minute.
+bool shouldAutoInstall(AppUpdate u, {int? appBuild, DateTime? lastTry, int? lastTriedCode, required DateTime now}) {
+  if (appBuild != null && u.versionCode <= appBuild) return false;
+  if (u.install == UpdateInstall.manual) return false;
+  if (lastTry == null || lastTriedCode != u.versionCode) return true;
+  final gap = u.install == UpdateInstall.now ? const Duration(minutes: 5) : const Duration(minutes: 30);
+  return now.difference(lastTry) >= gap;
 }
 
 /// How long to wait before talking to the server again after [failures]
