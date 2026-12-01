@@ -71,6 +71,7 @@
     <button data-tab="send">Send</button>
     <button data-tab="users">Users</button>
     <button data-tab="audit">Audit</button>
+    <button data-tab="bulk360">Bulk360</button>
     <button data-tab="changes">Changelog</button>
     <button data-tab="account">Account</button>
   </nav>
@@ -207,6 +208,31 @@
     <div class="card"><h2>Audit trail</h2><div id="chain" class="mute"></div><div class="scroll"><table id="audit"></table></div></div>
   </section>
 
+  <section id="tab-bulk360" class="tab hide">
+    <div class="card">
+      <h2>Bulk360 accounts</h2>
+      <p class="mute" style="margin-top:0">Paid SMS through <a href="https://sms.360.my" target="_blank" rel="noopener">Bulk360</a>, for apps set to <b>Bulk360</b> or <b>Phones, then Bulk360</b> (Apps → Edit).
+        Accounts are tried from the top: if one cannot send (out of credit, suspended, wrong key, IP not whitelisted), the same SMS goes to the next one at once. An app can be tied to one account under Apps → Edit.</p>
+      <div class="scroll"><table id="b360Accounts"></table></div>
+    </div>
+    <div class="card hide" id="b360AddCard">
+      <h2>Add an account</h2>
+      <p class="mute" style="margin-top:0">In Bulk360: <b>Configurations → HTTP API</b>, turn the API on and <b>Create Connection</b>; copy its APP_KEY and APP_SECRET here.
+        Also add this server's outgoing IP under <b>Configurations → Whitelist IPs</b>, or every send is refused. The secret is stored encrypted and never shown again.</p>
+      <div class="grid">
+        <div><label>Name</label><input id="b360Name" maxlength="80" placeholder="Main account"></div>
+        <div><label>APP_KEY</label><input id="b360Key" maxlength="120" autocomplete="off"></div>
+        <div><label>APP_SECRET</label><input id="b360Secret" type="password" maxlength="200" autocomplete="new-password"></div>
+      </div>
+      <div class="bar" style="margin-top:12px"><button class="btn primary" id="b360Add">Add account</button><span id="b360AddMsg" class="mute"></span></div>
+      <div id="b360AddErr" class="err"></div>
+    </div>
+    <div class="card">
+      <h2>Delivery reports</h2>
+      <div id="b360Dn" class="mute"></div>
+    </div>
+  </section>
+
   <section id="tab-changes" class="tab hide">
     <div class="card hide" id="syscard">
       <h2>Update get.sms</h2>
@@ -298,7 +324,7 @@ function notice(title, ...body) {
 
 let me = { permissions: [] };
 const may = p => me.permissions.includes(p);
-const TAB_PERM = { overview: "overview.view", phones: "devices.view", apps: "clients.view", messages: "messages.view",
+const TAB_PERM = { bulk360: "overview.view", overview: "overview.view", phones: "devices.view", apps: "clients.view", messages: "messages.view",
                    inbox: "inbox.view", send: "messages.send", users: "admins.manage", audit: "audit.view" };
 let tab = "overview", devicesCache = [], appsCache = [];
 
@@ -330,7 +356,7 @@ function go(t) {
   document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
   document.querySelectorAll(".tab").forEach(s => s.classList.toggle("hide", s.id !== "tab-" + t));
   ({ overview: loadOverview, phones: loadPhones, apps: loadApps, messages: () => loadMessages(true), inbox: loadInbox,
-     send: loadSend, users: loadUsers, audit: loadAudit, changes: loadChanges })[t]?.().catch(e => notice("Could not load", h("p", {}, e.message)));
+     send: loadSend, users: loadUsers, audit: loadAudit, changes: loadChanges, bulk360: loadBulk360Tab })[t]?.().catch(e => notice("Could not load", h("p", {}, e.message)));
 }
 $("nav").addEventListener("click", e => { if (e.target.dataset.tab) go(e.target.dataset.tab); });
 
@@ -382,19 +408,89 @@ function routeOptions(sel, cur) {
 async function loadBulk360() {
   b360 = await api("/bulk360");
   const box = $("ovB360");
+  if (!box) return;
+  const link = h("a", { href: "#", onclick: ev => { ev.preventDefault(); go("bulk360"); } }, "Bulk360 tab");
   if (!b360.enabled) {
-    box.replaceChildren(h("p", {}, "Not set up. Put SMS_BULK360_KEY and SMS_BULK360_SECRET (from Bulk360's Configurations → HTTP API) in get.sms's .env and restart. Then choose Bulk360 or “Phones, then Bulk360” for an app under Apps."));
+    box.replaceChildren(h("p", {}, "Not set up: add a Bulk360 account in the ", link, ". Then choose Bulk360 or “Phones, then Bulk360” for an app under Apps."));
     return;
   }
-  const items = [h("p", {}, pill("ready", "sent"), " Apps set to Bulk360 send through it; apps set to “Phones, then Bulk360” use it when no phone sends within ",
-    String(b360.fallback_after_seconds), " s.")];
-  items.push(h("p", {}, "Balance: ", b360.last_balance ? h("b", {}, `${b360.last_currency || ""} ${b360.last_balance}`) : "not known yet",
-    b360.last_at ? h("span", {}, " (" + ago(b360.last_at) + ")") : "", " ",
-    may("clients.manage") ? h("button", { class: "btn", onclick: async () => { const r = await api("/bulk360/balance", { method: "POST" }); if (r.error) notice("Balance", h("p", {}, r.error)); loadBulk360(); } }, "Check") : ""));
-  if (b360.last_error) items.push(h("p", { class: "failed" }, "Last account error: " + b360.last_error));
-  if (b360.delivery_report_url) items.push(h("p", {}, "Delivery Notification Hook to paste in Bulk360 (Configurations → HTTP API): ", h("span", { class: "mono" }, b360.delivery_report_url)));
-  else if (!b360.delivery_reports) items.push(h("p", {}, "Delivery reports are off: set SMS_BULK360_DN_TOKEN to turn them on."));
+  const on = b360.accounts.filter(a => a.enabled);
+  const items = [h("p", {}, pill("ready", "sent"), ` ${on.length} account${on.length === 1 ? "" : "s"} switched on. Apps set to “Phones, then Bulk360” use it when no phone sends within ${b360.fallback_after_seconds} s. Manage in the `, link, ".")];
+  for (const a of on) items.push(h("p", {}, h("b", {}, a.name), ": ", a.balance ? `${a.currency || ""} ${a.balance}` : "balance not known yet",
+    a.last_error ? h("span", { class: "failed" }, " · " + a.last_error) : ""));
   box.replaceChildren(...items);
+}
+
+async function loadBulk360Tab() {
+  b360 = await api("/bulk360");
+  const manage = b360.can_manage, check = may("clients.manage");
+  $("b360AddCard").classList.toggle("hide", !manage);
+  const accts = b360.accounts, own = accts.filter(a => a.source !== ".env");
+  const move = async (a, d) => {
+    const ids = own.map(x => x.id), i = ids.indexOf(a.id), j = i + d;
+    if (j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    await api("/bulk360/order", { method: "POST", body: { ids } }); loadBulk360Tab();
+  };
+  tbl($("b360Accounts"), ["#", "Account", "APP_KEY", "State", "Balance", "Sent", "Last error", ""], accts.map((a, n) => h("tr", {},
+    h("td", {}, String(n + 1)),
+    h("td", {}, h("div", {}, a.name), a.source === ".env" ? h("div", { class: "mute" }, "from .env (SMS_BULK360_KEY): change it there") : ""),
+    h("td", { class: "mono nowrap" }, a.key_prefix),
+    h("td", {}, a.enabled ? pill("on", "sent") : pill("off", "expired")),
+    h("td", { class: "nowrap" }, a.balance ? `${a.currency || ""} ${a.balance}` : h("span", { class: "mute" }, "not known"), a.balance_at ? h("div", { class: "mute" }, ago(a.balance_at)) : ""),
+    h("td", {}, String(a.sent)),
+    h("td", { class: "body" }, a.last_error ? h("span", { class: "failed" }, a.last_error) : ""),
+    h("td", { class: "acts" },
+      check ? h("button", { class: "btn", onclick: async () => { const r = await api(`/bulk360/accounts/${a.id}/balance`, { method: "POST" }).catch(e => ({ error: e.message })); if (r.error) notice("Balance", h("p", {}, r.error)); loadBulk360Tab(); } }, "Check balance") : "",
+      manage && a.source !== ".env" ? [
+        h("button", { class: "btn", title: "Try earlier", onclick: () => move(a, -1) }, "↑"),
+        h("button", { class: "btn", title: "Try later", onclick: () => move(a, 1) }, "↓"),
+        h("button", { class: "btn", onclick: () => editB360(a) }, "Edit"),
+        h("button", { class: "btn", onclick: () => api(`/bulk360/accounts/${a.id}`, { method: "PATCH", body: { enabled: !a.enabled } }).then(loadBulk360Tab) }, a.enabled ? "Turn off" : "Turn on"),
+        h("button", { class: "btn danger", onclick: async () => {
+          if (await ask("Remove this Bulk360 account?", `${a.name} is no longer used. Apps tied to it use any account again. Its key stays valid in Bulk360 until you delete the connection there.`, "Remove", true))
+            api(`/bulk360/accounts/${a.id}`, { method: "DELETE" }).then(loadBulk360Tab);
+        } }, "Remove")] : ""))), "No Bulk360 account yet." + (manage ? " Add one below." : ""));
+  const dn = $("b360Dn");
+  const parts = [h("p", { style: "margin-top:0" }, "Bulk360 tells get.sms when an SMS is delivered or not, at a secret address. Paste it into Bulk360's ", h("b", {}, "Delivery Notification Hook"), " (Configurations → HTTP API) for every account. Apps then get message.delivered or message.undelivered webhooks.")];
+  if (b360.delivery_report_url) parts.push(h("p", {}, h("span", { class: "mono" }, b360.delivery_report_url)));
+  else if (b360.delivery_reports) parts.push(h("p", {}, "Set up (only those who manage Bulk360 see the address)."));
+  else parts.push(h("p", {}, "Not set up yet."));
+  if (manage && !b360.dn_token_from_env) parts.push(h("div", { class: "bar" }, h("button", { class: "btn", onclick: async () => {
+    if (b360.delivery_report_url && !await ask("Make a new address?", "The current address stops working at once. Paste the new one into Bulk360 for every account.", "New address", true)) return;
+    await api("/bulk360/delivery-address", { method: "POST" }); loadBulk360Tab();
+  } }, b360.delivery_report_url ? "Make a new address" : "Make the address")));
+  else if (b360.dn_token_from_env) parts.push(h("p", {}, "Set in .env (SMS_BULK360_DN_TOKEN): change it there."));
+  dn.replaceChildren(...parts);
+}
+$("b360Add").onclick = async () => {
+  showErr($("b360AddErr")); $("b360AddMsg").textContent = "";
+  try {
+    const a = await api("/bulk360/accounts", { method: "POST", body: { name: $("b360Name").value.trim(), app_key: $("b360Key").value.trim(), app_secret: $("b360Secret").value } });
+    ["b360Name", "b360Key", "b360Secret"].forEach(i => $(i).value = "");
+    $("b360AddMsg").textContent = `${a.name} added. Checking its balance…`;
+    const r = await api(`/bulk360/accounts/${a.id}/balance`, { method: "POST" }).catch(e => ({ error: e.message }));
+    $("b360AddMsg").textContent = r.error ? `${a.name} added, but Bulk360 did not answer the balance check: ${r.error}` : `${a.name} added. Balance ${r.currency || ""} ${r.balance}.`;
+    loadBulk360Tab();
+  } catch (e) { showErr($("b360AddErr"), e); }
+};
+function editB360(a) {
+  const f = $("dlgForm");
+  const name = h("input", { value: a.name, maxlength: 80 }), key = h("input", { placeholder: a.key_prefix + " (unchanged)", maxlength: 120, autocomplete: "off" });
+  const secret = h("input", { type: "password", placeholder: "unchanged", maxlength: 200, autocomplete: "new-password" });
+  const err = h("div", { class: "err" });
+  f.replaceChildren(h("h2", {}, "Edit " + a.name), h("label", {}, "Name"), name, h("label", {}, "APP_KEY (leave empty to keep)"), key,
+    h("label", {}, "APP_SECRET (leave empty to keep)"), secret, err,
+    h("div", { class: "bar", style: "margin-top:12px" }, h("button", { class: "btn primary", value: "ok", onclick: async ev => {
+      ev.preventDefault();
+      const body = { name: name.value.trim() };
+      if (key.value.trim()) body.app_key = key.value.trim();
+      if (secret.value) body.app_secret = secret.value;
+      try { await api(`/bulk360/accounts/${a.id}`, { method: "PATCH", body }); $("dlg").close(); loadBulk360Tab(); }
+      catch (e) { showErr(err, e); }
+    } }, "Save"), h("button", { class: "btn", value: "cancel" }, "Cancel")));
+  $("dlg").onclose = null;
+  $("dlg").showModal();
 }
 
 // --- phones ---------------------------------------------------------------------------
@@ -554,9 +650,12 @@ function editApp(c) {
   const inbound = h("input", { type: "checkbox", checked: c.receive_inbound }), active = h("input", { type: "checkbox", checked: c.active });
   const devs = h("div", { class: "bar" }); devicePicker(devs, c.device_ids);
   const route = h("select", {}); routeOptions(route, c.route);
+  const acct = h("select", {}, h("option", { value: "" }, "Any, from the top of the Bulk360 tab"),
+    ...(b360.accounts || []).map(a => h("option", { value: a.id, selected: a.id === c.bulk360_account_id }, a.name + (a.enabled ? "" : " (off)"))));
   const err = h("div", { class: "err" });
   f.replaceChildren(h("h2", {}, "Edit " + c.name), h("label", {}, "Name"), name, h("label", {}, "Webhook URL (empty: none)"), hook,
     h("label", {}, "Name in OTP texts"), sender, h("label", {}, "Daily limit (0: none)"), limit, h("label", {}, "Sends by"), route,
+    ...((b360.accounts || []).length ? [h("label", {}, "Bulk360 account"), acct] : []),
     h("label", {}, "Phones (none ticked: any phone)"), devs,
     h("label", { class: "check" }, inbound, "Hand it the SMS these phones receive"),
     h("label", { class: "check" }, active, "Key active (untick to revoke)"), err,
@@ -564,7 +663,8 @@ function editApp(c) {
       ev.preventDefault();
       try {
         const body = { name: name.value.trim(), sender_name: sender.value, daily_limit: +limit.value || 0, device_ids: picked(devs),
-                       receive_inbound: inbound.checked, active: active.checked, route: route.value };
+                       receive_inbound: inbound.checked, active: active.checked, route: route.value,
+                       ...((b360.accounts || []).length ? { bulk360_account_id: acct.value } : {}) };
         if (hook.value.trim()) body.webhook_url = hook.value.trim(); else body.clear_webhook = true;
         const r = await api(`/clients/${c.id}`, { method: "PATCH", body });
         $("dlg").close(); await loadApps();

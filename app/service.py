@@ -186,7 +186,8 @@ def enqueue(db: Session, *, client: ApiClient | None, actor: str, to: str, body:
         raise QueueError(422, "route: phones, bulk360 or fallback")
     # A chosen phone means that phone; otherwise the message's route, else the app's.
     route = "phones" if device_id is not None else (route or (client.route if client else None) or "phones")
-    if route == "bulk360" and not s.bulk360_enabled:
+    from . import bulk360
+    if route == "bulk360" and not bulk360.enabled():
         raise QueueError(503, "route: Bulk360 is not set up on this server (SMS_BULK360_KEY and SMS_BULK360_SECRET)")
     ttl = ttl_minutes if ttl_minutes and ttl_minutes > 0 else s.default_ttl_minutes
     now = utcnow()
@@ -263,9 +264,9 @@ def report(db: Session, d: Device, message_id: str, ok: bool, error: str | None)
 
 def to_bulk360(db: Session, m: Message) -> bool:
     """Route "fallback": hand an SMS the phones could not send to Bulk360 (if it is set up)."""
-    if m.route != "fallback" or m.pin_device_id or not get_settings().bulk360_enabled:
-        return False
     from . import bulk360
+    if m.route != "fallback" or m.pin_device_id or not bulk360.enabled():
+        return False
     m.route, m.status, m.device_id, m.claimed_at = "bulk360", "queued", None, None
     after_commit(db, bulk360.wake)
     return True

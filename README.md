@@ -320,17 +320,24 @@ override it with `"route"` in `POST /v1/messages`:
 | `bulk360` | Bulk360 only; phones never take these |
 | `fallback` | Phones first. Bulk360 takes it when none of the app's phones is online, when no phone took it within `SMS_FALLBACK_AFTER_SECONDS` (60), or when the phones used up their tries. A message sent to a chosen `device_id` never falls back |
 
-Set up once:
+Set up in the console's **Bulk360** tab (owners and admins):
 
 1. In Bulk360: **Configurations → HTTP API**, turn the API on and **Create Connection** (APP_KEY and
    APP_SECRET). **Configurations → Whitelist IPs**: add the server's outgoing IP
    (`curl ifconfig.me` on the server). Without it every send is refused with 403.
-2. In `.env` on the server (type them there, never through chat): `SMS_BULK360_KEY`,
-   `SMS_BULK360_SECRET`, and for delivery reports `SMS_BULK360_DN_TOKEN` (`openssl rand -hex 24`).
-   Restart get.sms.
-3. Console **Overview → Bulk360** (owners) shows the delivery-report address,
-   `https://sms.getcdn.link/bulk360/dn/<token>`. Paste it into Bulk360's **Delivery Notification Hook**.
-4. Set an app to **Bulk360** or **Phones, then Bulk360** under **Apps → Edit**.
+2. **Bulk360 tab → Add an account**: name, APP_KEY and APP_SECRET. The secret is stored encrypted and
+   never shown again. The balance is checked at once. Add as many accounts as you like.
+3. **Delivery reports → Make the address**, and paste it into Bulk360's **Delivery Notification Hook**
+   for every account. Or set `SMS_BULK360_DN_TOKEN` in `.env` (`openssl rand -hex 24`).
+4. Set an app to **Bulk360** or **Phones, then Bulk360** under **Apps → Edit**. Optionally tie it to one
+   account (e.g. to bill one app to its own account).
+
+Accounts are tried from the top of the list (↑/↓ to reorder; **Turn off** to skip one). If an account
+cannot send for an account reason (out of credit, suspended, wrong key, IP not whitelisted), the same
+SMS goes to the next account at once. A content refusal fails the message, as another account would
+refuse it too. An app tied to one account never moves to another; if that account is off, its SMS
+fail and say why. A key in `.env` (`SMS_BULK360_KEY`, `SMS_BULK360_SECRET`) still works: it shows as
+"From .env", tried first, and is changed in `.env`.
 
 Bulk360's "OK" only means accepted: the message is `sent` with `provider: "bulk360"`. Its delivery
 report then fills `delivery` (`delivered` or `undelivered`, with `operator`) and sends the app a

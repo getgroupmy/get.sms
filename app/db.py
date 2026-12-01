@@ -70,6 +70,8 @@ class ApiClient(Base):
     # How its SMS leave: "phones" (the gateway phones), "bulk360" (the paid Bulk360 route), or
     # "fallback" (phones first, Bulk360 when no phone sends it in time).
     route: Mapped[str] = mapped_column(String(20), default="phones")
+    # Send its Bulk360 SMS from this account only ("env" for the .env one); None: any, in order.
+    bulk360_account_id: Mapped[str | None] = mapped_column(String(40))
     created_by: Mapped[str | None] = mapped_column(String(60), index=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
@@ -133,6 +135,7 @@ class Message(Base):
     delivery_error: Mapped[str | None] = mapped_column(String(20))  # the telco's error code, if any
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime)
     operator: Mapped[str | None] = mapped_column(String(20))  # digi, maxis, umobile, celcom...
+    bulk360_account: Mapped[str | None] = mapped_column(String(40))  # which Bulk360 account sent it
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(String(500))
     created_by: Mapped[str | None] = mapped_column(String(80))  # "client:<id>" or "admin:<user>"
@@ -175,6 +178,27 @@ class Otp(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class Bulk360Account(Base):
+    """A Bulk360 HTTP API connection (APP_KEY and APP_SECRET). Tried in `position` order; an
+    account error (no credit, suspended, wrong key, IP not whitelisted) moves on to the next."""
+    __tablename__ = "bulk360_accounts"
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    app_key: Mapped[str] = mapped_column(String(120))
+    app_secret: Mapped[str] = mapped_column(EncryptedText)  # never shown again after it is saved
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[str | None] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Setting(Base):
+    """Small values set from the console (e.g. the Bulk360 delivery-report token), encrypted."""
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(String(60), primary_key=True)
+    value: Mapped[str | None] = mapped_column(EncryptedText)
 
 
 class AdminUser(Base):
@@ -231,10 +255,11 @@ _ADDED_COLUMNS = {
     "devices": {"app_build": "INTEGER", "update_requested": "BOOLEAN NOT NULL DEFAULT 0",
                 "label_from_console": "BOOLEAN NOT NULL DEFAULT 0", "app_cert": "VARCHAR(64)",
                 "update_refused_code": "INTEGER"},
-    "api_clients": {"sms_otp": "JSON", "route": "VARCHAR(20) NOT NULL DEFAULT 'phones'"},
+    "api_clients": {"sms_otp": "JSON", "route": "VARCHAR(20) NOT NULL DEFAULT 'phones'",
+                    "bulk360_account_id": "VARCHAR(40)"},
     "messages": {"route": "VARCHAR(20) NOT NULL DEFAULT 'phones'", "provider": "VARCHAR(20)",
                  "provider_ref": "VARCHAR(80)", "delivery": "VARCHAR(20)", "delivery_error": "VARCHAR(20)",
-                 "delivered_at": "DATETIME", "operator": "VARCHAR(20)"},
+                 "delivered_at": "DATETIME", "operator": "VARCHAR(20)", "bulk360_account": "VARCHAR(40)"},
     "otps": {"source": "VARCHAR(20) NOT NULL DEFAULT 'api'"},
     "inbound": {"client_id": "VARCHAR(40)", "handled": "VARCHAR(120)"},
 }

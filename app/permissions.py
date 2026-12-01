@@ -23,6 +23,7 @@ PERMISSIONS = {
     "audit.view": "Check the audit trail",
     "admins.manage": "Create console users and set their roles",
     "system.update": "Update get.sms, and the Gateway app phones download",
+    "bulk360.manage": "Add, change and remove Bulk360 accounts (API keys)",
 }
 
 _ALL = set(PERMISSIONS)

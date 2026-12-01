@@ -73,7 +73,7 @@ def health():
         devices = db.scalars(select(Device)).all()
         online = sum(1 for d in devices if d.enabled and service.is_online(d))
     return {"status": "ok" if online else "no_phone_online", "version": VERSION, "phones_online": online,
-            "bulk360": get_settings().bulk360_enabled}
+            "bulk360": bulk360.enabled()}
 
 
 @app.get("/", include_in_schema=False)
