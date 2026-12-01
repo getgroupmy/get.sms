@@ -133,8 +133,16 @@ def test_overview_and_audit(client):
     assert a["chain"]["ok"] is True and a["entries"]
 
 
-def test_console_hides_otp_digits(client):
+def test_otp_digits_shown_to_owners_only(client):
     _, key = new_app(client)
     client.post("/v1/otp", json={"to": "+60123000106"}, headers=key)
-    row = client.get("/admin/api/messages", params={"q": "+60123000106"}, headers=ADMIN).json()["messages"][0]
-    assert row["channel"] == "otp" and not any(ch.isdigit() for ch in row["body"].split("expires")[0])
+    q = {"q": "+60123000106"}
+    row = client.get("/admin/api/messages", params=q, headers=ADMIN).json()["messages"][0]
+    assert row["channel"] == "otp" and any(ch.isdigit() for ch in row["body"].split("expires")[0]), "owner sees it"
+    client.post("/admin/api/users", json={"username": "adm1", "password": "long-password-4", "role": "admin"},
+                headers=ADMIN)
+    client.post("/admin/session/login", json={"username": "adm1", "password": "long-password-4"})
+    row = client.get("/admin/api/messages", params=q).json()["messages"][0]
+    assert "•" in row["body"] and not any(ch.isdigit() for ch in row["body"].split("expires")[0]), "admin does not"
+    client.post("/admin/session/logout")
+    client.cookies.clear()

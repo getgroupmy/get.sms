@@ -261,8 +261,8 @@ def messages(status: str | None = None, client_id: str | None = None, q: str | N
     out = []
     for m in rows:
         row = message_out(m, with_body=ctx.can("messages.body"))
-        if row.get("body") and m.channel == "otp":
-            row["body"] = re.sub(r"\d", "•", row["body"])  # nobody reads a sign-in code, as get.ride
+        if row.get("body") and m.channel == "otp" and ctx.role != "owner":
+            row["body"] = re.sub(r"\d", "•", row["body"])  # sign-in codes: only owners see the digits
         row["app"] = names.get(m.client_id) if m.client_id else "console"
         row["device"] = labels.get(m.device_id) if m.device_id else None
         if not ctx.can("messages.body"):

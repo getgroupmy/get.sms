@@ -14,13 +14,13 @@ a Cloudflare tunnel to a `*.getcdn.link` hostname).
 | | |
 |---|---|
 | **Send** | `POST /v1/messages` (or `/batch`, up to 100). Numbers are normalised (`012-345 6789` → `+60123456789`); long texts are split into parts on the phone |
-| **OTP** | `POST /v1/otp` sends a code, `POST /v1/otp/verify` checks it. Only a keyed hash of the code is stored; codes are hidden in the console log |
+| **OTP** | `POST /v1/otp` sends a code, `POST /v1/otp/verify` checks it. Only a keyed hash of the code is stored; in the console log only owners see the digits |
 | **Receive** | SMS the phones receive reach the apps that take them (`sms.received` webhook, `GET /v1/inbox`) |
 | **Routing** | Each app picks its phones (or any phone). Several phones share the load and cover for each other |
 | **Reliability** | A failed SMS goes back to the queue for any of the app's phones, up to 3 tries. A phone that dies mid-send has its SMS taken again after 5 minutes. A received SMS leaves the phone only once the server has it |
 | **Priority** | OTP first, then transactional and support, then marketing |
 | **Limits** | Per-app daily limit; one OTP per number every 30 s; messages expire if no phone sent them in time |
-| **Privacy** | Message text encrypted at rest (AES-256-GCM), erased 30 days after it is finished; API keys, device keys and pairing codes stored as hashes only |
+| **Privacy** | Message text encrypted at rest (AES-256-GCM), erased 30 days after it is finished; API keys, device keys and pairing codes stored as hashes only; sign-in code digits are shown to owners only in the console |
 | **App download** | `https://sms.getcdn.link/app`: a QR code and a download button for the Gateway APK, to open on the phone itself. Owners upload the APK in Phones → Gateway app (or fetch it from the GitHub release) |
 | **Console** | Overview, Phones (pair, pause, remove), Apps (keys, webhooks, phones, limits), Messages (search, cancel, retry), Inbox, Send, Users and roles, Audit, Changelog |
 | **Updates** | Changelog tab: every version the server has run, and for owners a one-tap update (pull, install, check the new version starts, roll back if not, restart), as in get.ekyc |
