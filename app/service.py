@@ -235,7 +235,9 @@ def receive(db: Session, d: Device, sender: str, body: str, received_at: datetim
                 body=(body or "")[:1600], received_at=received_at or now)
     db.add(i)
     db.flush()
-    webhooks.inbound_event(i, inbound_clients(db, d.id))
+    from . import smsotp
+    if smsotp.handle(db, i, d) is None:  # an OTP request is the app's (webhooks otp.*), not an ordinary SMS
+        webhooks.inbound_event(i, inbound_clients(db, d.id))
     return i
 
 
@@ -313,10 +315,14 @@ def otp_verify(db: Session, client: ApiClient, code: str, otp_id: str | None, to
             number = phones.normalize(to or "", s.default_country_code)
         except phones.BadNumber as exc:
             raise QueueError(422, f"to: {exc}") from exc
-        o = db.scalar(select(Otp).where(Otp.client_id == client.id, Otp.to_phone == number)
+        o = db.scalar(select(Otp).where(Otp.client_id == client.id, Otp.to_phone == number,
+                                        Otp.source != "sms_inbound")
                       .order_by(Otp.created_at.desc()).limit(1))
     if o is None:
         return {"valid": False, "reason": "not_found"}
+    if o.source == "sms_inbound":  # nothing to type: the user texts the code (GET /v1/otp/{id})
+        return {"valid": o.verified_at is not None, "reason": None if o.verified_at else "waiting_for_sms",
+                "id": o.id, "to": o.to_phone or None}
     if o.verified_at is not None:
         return {"valid": False, "reason": "already_used", "id": o.id}
     if o.expires_at <= now:

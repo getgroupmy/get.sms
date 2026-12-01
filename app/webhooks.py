@@ -95,6 +95,11 @@ def _send(owner: object, client: ApiClient | None, payload: dict, target: str) -
         after_commit(db, start)
 
 
+def client_event(owner: object, client: ApiClient, payload: dict) -> None:
+    """Any other event for one app (OTP by SMS: otp.requested, otp.verified, otp.refused)."""
+    _send(owner, client, payload, payload.get("id") or payload.get("inbound_id") or client.id)
+
+
 def message_event(m: Message) -> None:
     _send(m, m.client, message_payload(m), m.id)
 

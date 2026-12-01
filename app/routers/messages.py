@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import service
+from .. import service, smsotp
 from ..auth import require_client
 from ..db import ApiClient, Device, Inbound, Message, Otp, get_db, iso
 
@@ -56,7 +56,7 @@ def message_out(m: Message, with_body: bool = False) -> dict:
 
 def inbound_out(i: Inbound) -> dict:
     return {"id": i.id, "from": i.from_phone, "body": i.body, "device_id": i.device_id,
-            "received_at": iso(i.received_at), "created_at": iso(i.created_at)}
+            "received_at": iso(i.received_at), "created_at": iso(i.created_at), "handled": i.handled}
 
 
 def _queue(db: Session, client: ApiClient, body: SendSms) -> Message:
@@ -146,8 +146,53 @@ def otp_status(otp_id: str, db: Session = Depends(get_db), client: ApiClient = D
     if o is None or o.client_id != client.id:
         raise HTTPException(404, "not found")
     m = db.get(Message, o.message_id) if o.message_id else None
-    return {"id": o.id, "to": o.to_phone, "verified": o.verified_at is not None, "attempts": o.attempts,
-            "expires_at": iso(o.expires_at), "message_status": m.status if m else None}
+    return {"id": o.id, "to": o.to_phone or None, "verified": o.verified_at is not None, "attempts": o.attempts,
+            "source": o.source, "verified_at": iso(o.verified_at), "expires_at": iso(o.expires_at),
+            "message_status": m.status if m else None}
+
+
+class SmsOtpSettings(BaseModel):
+    """What an app may change itself; which phones receive the requests is set in the console."""
+    model_config = {"extra": "forbid"}
+    reply_enabled: bool | None = Field(None, description="Users text the keyword; get.sms texts a code back")
+    inbound_enabled: bool | None = Field(None, description="The app shows a code; users text it; nothing is sent")
+    keyword: str | None = Field(None, max_length=20, examples=["GETRIDE"])
+    countries: list[str] | None = Field(None, max_length=50, description="Calling codes allowed, e.g. [\"60\"]")
+    reply_template: str | None = Field(None, max_length=300, description="Must contain {code}")
+    per_number_per_hour: int | None = Field(None, ge=1, le=20)
+    code_length: int | None = Field(None, ge=4, le=8)
+    ttl_seconds: int | None = Field(None, ge=60, le=3600)
+
+
+@router.get("/sms-otp", summary="OTP by SMS request: this app's settings and the numbers users text")
+def sms_otp_settings(db: Session = Depends(get_db), client: ApiClient = Depends(require_client)):
+    return smsotp.view(db, client)
+
+
+@router.patch("/sms-otp", summary="Switch OTP by SMS request on or off, or change its settings")
+def sms_otp_change(body: SmsOtpSettings, db: Session = Depends(get_db), client: ApiClient = Depends(require_client)):
+    try:
+        changes = smsotp.clean(db, body.model_dump(exclude_unset=True), allowed=smsotp.APP_EDITABLE)
+        return smsotp.update(db, client, changes, f"client:{client.id}")
+    except smsotp.SmsOtpError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+class StartInbound(BaseModel):
+    ttl_seconds: int | None = Field(None, ge=60, le=3600)
+
+
+@router.post("/otp/inbound", status_code=201, summary="Start a check where the user texts a code to the app")
+def otp_inbound(body: StartInbound | None = None, db: Session = Depends(get_db),
+                client: ApiClient = Depends(require_client)):
+    """Show the user `sms_body` to text to `send_to` (or open `sms_uri`). When it arrives, the check is
+    verified with the sender's number: webhook otp.verified, or GET /v1/otp/{id}."""
+    try:
+        out = smsotp.start_inbound(db, client, body.ttl_seconds if body else None)
+    except smsotp.SmsOtpError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    db.flush()
+    return out
 
 
 @router.get("/inbox", summary="SMS this app's phones received")

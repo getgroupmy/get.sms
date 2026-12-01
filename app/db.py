@@ -66,6 +66,7 @@ class ApiClient(Base):
     receive_inbound: Mapped[bool] = mapped_column(Boolean, default=False)  # gets SMS its phones receive
     sender_name: Mapped[str | None] = mapped_column(String(40))  # {app} in OTP texts
     daily_limit: Mapped[int | None] = mapped_column(Integer)  # SMS per UTC day; None = no limit
+    sms_otp: Mapped[dict | None] = mapped_column(JSON)  # OTP by SMS request settings (app/smsotp.py)
     created_by: Mapped[str | None] = mapped_column(String(60), index=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
@@ -140,6 +141,8 @@ class Inbound(Base):
     body: Mapped[str | None] = mapped_column(EncryptedText)
     received_at: Mapped[datetime] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    client_id: Mapped[str | None] = mapped_column(String(40), index=True)  # an OTP request for this app
+    handled: Mapped[str | None] = mapped_column(String(120))  # what get.sms did with it (OTP by SMS)
 
     device: Mapped[Device | None] = relationship()
 
@@ -150,7 +153,9 @@ class Otp(Base):
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     client_id: Mapped[str] = mapped_column(ForeignKey("api_clients.id", ondelete="CASCADE"), index=True)
     to_phone: Mapped[str] = mapped_column(String(32), index=True)
-    code_hash: Mapped[str] = mapped_column(String(64))
+    code_hash: Mapped[str] = mapped_column(String(64), index=True)
+    # api: /v1/otp; sms_request: the user texted the keyword; sms_inbound: the user texts the code
+    source: Mapped[str] = mapped_column(String(20), default="api")
     message_id: Mapped[str | None] = mapped_column(String(40))
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
@@ -210,6 +215,9 @@ def init_db() -> None:
 # Columns added after a database was first made (create_all only makes missing tables).
 _ADDED_COLUMNS = {
     "devices": {"app_build": "INTEGER", "update_requested": "BOOLEAN NOT NULL DEFAULT 0"},
+    "api_clients": {"sms_otp": "JSON"},
+    "otps": {"source": "VARCHAR(20) NOT NULL DEFAULT 'api'"},
+    "inbound": {"client_id": "VARCHAR(40)", "handled": "VARCHAR(120)"},
 }
 
 

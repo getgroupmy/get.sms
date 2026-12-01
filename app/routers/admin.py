@@ -513,3 +513,21 @@ def apk_build_start(ctx: Ctx = Depends(need("system.update"))):
         raise HTTPException(409, str(exc)) from exc
     audit(None, ctx.actor, "apk.build_started")
     return st
+
+
+# --- OTP by SMS request: per-app settings (the app can switch them too, PATCH /v1/sms-otp) ---------
+@router.get("/clients/{client_id}/sms-otp")
+def client_sms_otp(client_id: str, db: Session = Depends(get_db), ctx: Ctx = Depends(need("clients.view"))):
+    from .. import smsotp
+    return smsotp.view(db, _client_for(db, ctx, client_id))
+
+
+@router.patch("/clients/{client_id}/sms-otp")
+def client_sms_otp_change(client_id: str, body: dict, db: Session = Depends(get_db),
+                          ctx: Ctx = Depends(need("clients.manage"))):
+    from .. import smsotp
+    c = _client_for(db, ctx, client_id)
+    try:
+        return smsotp.update(db, c, smsotp.clean(db, body), ctx.actor)
+    except (smsotp.SmsOtpError, ValueError, TypeError) as exc:
+        raise HTTPException(getattr(exc, "status", 422), str(exc)) from exc

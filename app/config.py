@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     otp_ttl_seconds: int = 300
     otp_max_attempts: int = 5
     otp_resend_seconds: int = 30  # per number and app
+    # OTP by SMS request (users text the app's number), for the whole server. Each app also
+    # switches its two variants on or off (console → Apps, or PATCH /v1/sms-otp).
+    otp_by_sms: bool = True
 
     # --- housekeeping -------------------------------------------------------
     retention_days: int = 30  # message and inbox text is erased after this (0 = keep)

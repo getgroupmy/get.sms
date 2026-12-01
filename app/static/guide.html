@@ -38,7 +38,7 @@
   <p class="lead">Send and receive SMS from your own Android phones and SIMs, for any app, over one REST API.</p>
   <nav class="toc">
     <a href="#how">How it works</a><a href="#start">Start</a><a href="#send">Send</a><a href="#otp">OTP</a>
-    <a href="#status">Status</a><a href="#webhooks">Webhooks</a><a href="#inbound">Received SMS</a>
+    <a href="#smsotp">OTP by SMS</a><a href="#status">Status</a><a href="#webhooks">Webhooks</a><a href="#inbound">Received SMS</a>
     <a href="#errors">Errors</a><a href="#phones">Phones</a><a href="/docs">API reference</a>
   </nav>
 
@@ -91,6 +91,24 @@
     <li>A new code for the same number replaces the old one. One code per number every <span data-meta="otp_resend_seconds"></span> s (<code>429</code> otherwise).</li>
     <li>If the SMS fails or expires, the code stops working too.</li>
   </ul>
+
+  <h2 id="smsotp">OTP by SMS request</h2>
+  <p>Users can text <em>your</em> number instead of waiting for one. There are two variants, each switched on or off per app
+    (console → Apps → OTP by SMS, or <code>PATCH /v1/sms-otp</code> from your server):</p>
+  <table>
+    <tr><th>Variant</th><th>The user</th><th>get.sms</th><th>Your app</th></tr>
+    <tr><td><code>reply</code></td><td>texts the keyword (e.g. <code>GETRIDE</code>) to your number</td>
+      <td>texts a code back</td><td>checks the typed code with <code>POST /v1/otp/verify</code> and <code>to</code> (webhook <code>otp.requested</code>)</td></tr>
+    <tr><td><code>inbound</code></td><td>texts the code your app shows (e.g. <code>GETRIDE 482193</code>)</td>
+      <td>sends nothing: receiving it proves the number</td><td>starts with <code>POST /v1/otp/inbound</code>; done on webhook <code>otp.verified</code> or <code>GET /v1/otp/{id}</code></td></tr>
+  </table>
+  <ul>
+    <li>Only senders that are phone numbers, with a country calling code in the app's list (e.g. <code>60</code>), and not
+      over the hourly limit, are answered. Everything else gets <b>no reply</b> (webhook <code>otp.refused</code> with the reason).
+      Nobody can make your SIMs text abroad or premium numbers.</li>
+    <li><code>GET /v1/sms-otp</code> gives the settings and the <code>numbers</code> users text, to show in your app.</li>
+  </ul>
+  <pre id="smsotp-code"></pre>
 
   <h2 id="status">Status</h2>
   <p><code>GET /v1/messages/{id}</code>, or <code>GET /v1/messages?external_ref=…&amp;status=…</code>.
@@ -217,6 +235,19 @@ curl -X POST ${base}/v1/otp -H "X-API-Key: ${KEY}" -H "Content-Type: application
 curl -X POST ${base}/v1/otp/verify -H "X-API-Key: ${KEY}" -H "Content-Type: application/json" \\
   -d '{"id": "otp_…", "code": "482913"}'
 # → {"valid": true, "id": "otp_…", "to": "+60123456789"}`;
+document.getElementById("smsotp-code").textContent = `# Switch it on (your server)
+curl -X PATCH ${base}/v1/sms-otp -H "X-API-Key: ${KEY}" -H "Content-Type: application/json" \\
+  -d '{"reply_enabled": true, "inbound_enabled": true, "keyword": "GETRIDE", "countries": ["60"]}'
+
+# Inbound: start a check, show sms_body / open sms_uri in the app
+curl -X POST ${base}/v1/otp/inbound -H "X-API-Key: ${KEY}"
+# → {"id": "otp_…", "code": "482193", "sms_body": "GETRIDE 482193", "send_to": ["+60112223333"],
+#    "sms_uri": "sms:+60112223333?body=GETRIDE%20482193", "expires_at": "…"}
+
+# Webhooks to your app
+{"event": "otp.verified",  "id": "otp_…", "phone": "+60123456789", "verified_at": "…"}
+{"event": "otp.requested", "id": "otp_…", "phone": "+60123456789", "message_id": "msg_…", "expires_at": "…"}
+{"event": "otp.refused",   "variant": "reply", "phone": "+6581234567", "reason": "the sender's country is not allowed for this app"}`;
 document.querySelectorAll(".base").forEach(e => e.textContent = base);
 fetch("/guide/meta").then(r => r.json()).then(m => {
   document.querySelectorAll("[data-meta]").forEach(e => e.textContent = m[e.dataset.meta]);
