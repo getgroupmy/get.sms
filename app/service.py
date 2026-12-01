@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from . import crypto, phones, webhooks
 from .auth import GatewayRefused, new_device_key
 from .config import get_settings
-from .db import ApiClient, Device, Inbound, Message, Otp, Pairing, audit, session_scope, utcnow
+from .db import ApiClient, Device, Inbound, Message, Otp, Pairing, after_commit, audit, session_scope, utcnow
 
 log = logging.getLogger("getsms.service")
 _claim_lock = threading.Lock()  # one process: claims never hand the same SMS to two phones
@@ -31,6 +31,7 @@ _claim_lock = threading.Lock()  # one process: claims never hand the same SMS to
 FINAL = ("sent", "failed", "expired", "cancelled")
 PAIR_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no look-alikes, as get.ride
 CHANNEL_PRIORITY = {"otp": 0, "transactional": 3, "support": 3, "marketing": 8}
+ROUTES = ("phones", "bulk360", "fallback")  # how an SMS leaves (app/bulk360.py has the paid route)
 
 
 class QueueError(ValueError):
@@ -162,7 +163,7 @@ def sent_today(db: Session, client_id: str) -> int:
 
 def enqueue(db: Session, *, client: ApiClient | None, actor: str, to: str, body: str, channel: str = "transactional",
             external_ref: str | None = None, ttl_minutes: int | None = None, device_id: str | None = None,
-            priority: int | None = None) -> Message:
+            priority: int | None = None, route: str | None = None) -> Message:
     s = get_settings()
     try:
         number = phones.normalize(to, s.default_country_code)
@@ -181,15 +182,24 @@ def enqueue(db: Session, *, client: ApiClient | None, actor: str, to: str, body:
         allowed = client is None or not client.device_ids or device_id in client.device_ids
         if d is None or not allowed:
             raise QueueError(422, "device_id: not a phone this app may use")
+    if route is not None and route not in ROUTES:
+        raise QueueError(422, "route: phones, bulk360 or fallback")
+    # A chosen phone means that phone; otherwise the message's route, else the app's.
+    route = "phones" if device_id is not None else (route or (client.route if client else None) or "phones")
+    if route == "bulk360" and not s.bulk360_enabled:
+        raise QueueError(503, "route: Bulk360 is not set up on this server (SMS_BULK360_KEY and SMS_BULK360_SECRET)")
     ttl = ttl_minutes if ttl_minutes and ttl_minutes > 0 else s.default_ttl_minutes
     now = utcnow()
     m = Message(id=crypto.new_id("msg"), client=client, client_id=client.id if client else None,
                 external_ref=(external_ref or None) and external_ref[:200], channel=channel,
                 priority=priority if priority is not None else CHANNEL_PRIORITY.get(channel, 5),
                 to_phone=number, body=body, segments=phones.segments(body), status="queued",
-                pin_device_id=device_id, created_by=actor, created_at=now,
+                pin_device_id=device_id, route=route, created_by=actor, created_at=now,
                 expires_at=now + timedelta(minutes=min(ttl, 7 * 24 * 60)))
     db.add(m)
+    if route == "bulk360":
+        from . import bulk360
+        after_commit(db, bulk360.wake)  # no 3 s wait for an OTP
     return m
 
 
@@ -205,7 +215,7 @@ def claim(db: Session, d: Device, limit: int | None = None) -> list[Message]:
     with _claim_lock:
         candidates = db.scalars(
             select(Message)
-            .where(Message.attempts < s.max_attempts, Message.expires_at > now,
+            .where(Message.attempts < s.max_attempts, Message.expires_at > now, Message.route != "bulk360",
                    or_(Message.status == "queued",
                        (Message.status == "sending") & (Message.claimed_at < stale)))
             .order_by(Message.priority, Message.created_at)
@@ -217,7 +227,7 @@ def claim(db: Session, d: Device, limit: int | None = None) -> list[Message]:
             ids = (m.client.device_ids if m.client else None) or []
             if ids and d.id not in ids:
                 continue
-            m.status, m.device_id, m.claimed_at = "sending", d.id, now
+            m.status, m.device_id, m.claimed_at, m.provider = "sending", d.id, now, "phone"
             m.attempts += 1
             picked.append(m)
             if len(picked) >= limit:
@@ -240,6 +250,8 @@ def report(db: Session, d: Device, message_id: str, ok: bool, error: str | None)
         d.failed_count += 1
         m.error = (error or "The phone could not send it.")[:500]
         if m.attempts >= get_settings().max_attempts:
+            if to_bulk360(db, m):
+                return m
             m.status, m.finished_at = "failed", now
         else:
             m.status, m.device_id, m.claimed_at = "queued", None, None  # any phone may try again
@@ -247,6 +259,16 @@ def report(db: Session, d: Device, message_id: str, ok: bool, error: str | None)
         webhooks.message_event(m)
         _otp_failed(db, m)
     return m
+
+
+def to_bulk360(db: Session, m: Message) -> bool:
+    """Route "fallback": hand an SMS the phones could not send to Bulk360 (if it is set up)."""
+    if m.route != "fallback" or m.pin_device_id or not get_settings().bulk360_enabled:
+        return False
+    from . import bulk360
+    m.route, m.status, m.device_id, m.claimed_at = "bulk360", "queued", None, None
+    after_commit(db, bulk360.wake)
+    return True
 
 
 def receive(db: Session, d: Device, sender: str, body: str, received_at: datetime | None) -> Inbound:
@@ -283,8 +305,12 @@ def retry(db: Session, m: Message, actor: str) -> bool:
         return False
     now = utcnow()
     m.status, m.device_id, m.claimed_at, m.finished_at, m.error, m.attempts = "queued", None, None, None, None, 0
+    m.provider = m.provider_ref = m.delivery = m.delivery_error = m.delivered_at = m.operator = None
     m.expires_at = now + timedelta(minutes=get_settings().default_ttl_minutes)
     audit(db, actor, "message.retried", m.id)
+    if m.route == "bulk360":
+        from . import bulk360
+        after_commit(db, bulk360.wake)
     return True
 
 
@@ -384,8 +410,10 @@ def housekeeping() -> dict:
             _otp_failed(db, m)
             out["expired"] += 1
         # A queued SMS that used up its tries without a final report.
-        for m in db.scalars(select(Message).where(Message.status == "queued",
+        for m in db.scalars(select(Message).where(Message.status == "queued", Message.route != "bulk360",
                                                   Message.attempts >= s.max_attempts)).all():
+            if to_bulk360(db, m):
+                continue
             m.status, m.finished_at = "failed", now
             webhooks.message_event(m)
             _otp_failed(db, m)

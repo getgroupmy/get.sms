@@ -283,7 +283,7 @@ curl -X POST https://sms.getcdn.link/v1/messages \
 
 | Call | What it does |
 |---|---|
-| `POST /v1/messages` | Queue one SMS: `to`, `body`, optional `channel` (`otp`, `transactional`, `support`, `marketing`), `external_ref`, `ttl_minutes`, `device_id` |
+| `POST /v1/messages` | Queue one SMS: `to`, `body`, optional `channel` (`otp`, `transactional`, `support`, `marketing`), `external_ref`, `ttl_minutes`, `device_id`, `route` (`phones`, `bulk360`, `fallback`) |
 | `POST /v1/messages/batch` | Up to 100, all or nothing |
 | `GET /v1/messages/{id}`, `GET /v1/messages` | Status: `queued`, `sending`, `sent`, `failed`, `expired`, `cancelled` |
 | `DELETE /v1/messages/{id}` | Cancel one no phone has taken |
@@ -292,7 +292,8 @@ curl -X POST https://sms.getcdn.link/v1/messages \
 | `GET /v1/sms-otp`, `PATCH /v1/sms-otp`, `POST /v1/otp/inbound` | OTP by SMS request: settings and numbers, switch on or off, start an inbound check |
 | `GET /v1/devices`, `GET /v1/me` | The app's phones and whether they are online; its limit and use today |
 
-Webhooks: `message.sent`, `message.failed`, `message.expired`, `message.cancelled`, `sms.received`,
+Webhooks: `message.sent`, `message.failed`, `message.expired`, `message.cancelled`,
+`message.delivered` and `message.undelivered` (Bulk360 only), `sms.received`,
 `otp.requested`, `otp.verified`, `otp.refused`,
 signed `X-GetSMS-Signature: sha256=HMAC(secret, timestamp + "." + body)` with `X-GetSMS-Timestamp`,
 retried after 5 s, 30 s and 2 min. Message events never include the text.
@@ -306,6 +307,38 @@ edge functions' secrets (`GETSMS_KEY`), and where get.ride queues an SMS for the
 (send its text with `channel: "otp"`) or use `/v1/otp`. That change is get.ride work and has not
 been made in that repository. As with get.ekyc, get.ride's rule from `docs/NAS.md` applies: the app
 must keep working when the NAS is off, so keep a fallback for sign-in codes.
+
+## Bulk360 (paid route)
+
+Besides the phones, get.sms can send through [Bulk360](https://sms.360.my/developers/v3.0), a
+Malaysian SMS provider (paid per SMS). Each app chooses in **Apps → Sends by**, and one message can
+override it with `"route"` in `POST /v1/messages`:
+
+| Route | |
+|---|---|
+| `phones` | The gateway phones only (the default) |
+| `bulk360` | Bulk360 only; phones never take these |
+| `fallback` | Phones first. Bulk360 takes it when none of the app's phones is online, when no phone took it within `SMS_FALLBACK_AFTER_SECONDS` (60), or when the phones used up their tries. A message sent to a chosen `device_id` never falls back |
+
+Set up once:
+
+1. In Bulk360: **Configurations → HTTP API**, turn the API on and **Create Connection** (APP_KEY and
+   APP_SECRET). **Configurations → Whitelist IPs**: add the server's outgoing IP
+   (`curl ifconfig.me` on the server). Without it every send is refused with 403.
+2. In `.env` on the server (type them there, never through chat): `SMS_BULK360_KEY`,
+   `SMS_BULK360_SECRET`, and for delivery reports `SMS_BULK360_DN_TOKEN` (`openssl rand -hex 24`).
+   Restart get.sms.
+3. Console **Overview → Bulk360** (owners) shows the delivery-report address,
+   `https://sms.getcdn.link/bulk360/dn/<token>`. Paste it into Bulk360's **Delivery Notification Hook**.
+4. Set an app to **Bulk360** or **Phones, then Bulk360** under **Apps → Edit**.
+
+Bulk360's "OK" only means accepted: the message is `sent` with `provider: "bulk360"`. Its delivery
+report then fills `delivery` (`delivered` or `undelivered`, with `operator`) and sends the app a
+`message.delivered` or `message.undelivered` webhook; a later `SENT` report never undoes
+`delivered`. Account errors (wrong key, IP not whitelisted, out of credit, suspended) fail the
+message at once and show under **Overview → Bulk360**; a network error or Bulk360 500 is tried
+again every 30 s until the message expires. Bulk360 puts `RM0 ` in front of texts to Malaysian
+numbers, so 156 characters fit in one SMS.
 
 ## Console roles
 
