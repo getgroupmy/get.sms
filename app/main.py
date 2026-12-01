@@ -14,7 +14,7 @@ from . import service
 from .auth import GatewayRefused, gateway_refused_handler
 from .config import get_settings
 from .db import Device, init_db, session_scope
-from .routers import admin, gateway, messages, session
+from .routers import admin, download, gateway, messages, session
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("getsms")
@@ -59,6 +59,7 @@ app.include_router(messages.router)
 app.include_router(gateway.router)
 app.include_router(admin.router)
 app.include_router(session.router)
+app.include_router(download.router)
 
 
 @app.get("/health", tags=["system"])

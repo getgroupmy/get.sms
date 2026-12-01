@@ -22,7 +22,7 @@ PERMISSIONS = {
     "inbox.view": "See SMS the phones received",
     "audit.view": "Check the audit trail",
     "admins.manage": "Create console users and set their roles",
-    "system.update": "Update get.sms to the latest version",
+    "system.update": "Update get.sms, and the Gateway app phones download",
 }
 
 _ALL = set(PERMISSIONS)

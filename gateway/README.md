@@ -11,9 +11,10 @@ can be set when pairing (default `https://sms.getcdn.link`), and the internet-sh
 test sessions is left out.
 
 It is its own app because Google Play only lets the default SMS app send SMS in the background. It
-is installed from its APK instead:
-<https://github.com/getgroupmy/get.sms/releases/download/gateway-latest/getsms-gateway.apk>
-(published by `.github/workflows/gateway.yml` on every change to `main` when a release key is set).
+is installed from its APK instead, from get.sms's download page **<https://sms.getcdn.link/app>**
+(a QR code and a download button). An owner puts the APK there in the console (Phones → Gateway
+app): an upload, or fetched from the `gateway-latest` release that `.github/workflows/gateway.yml`
+publishes on every change to `main` once a release key is set.
 
 ## Setting up a gateway phone
 

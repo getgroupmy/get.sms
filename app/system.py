@@ -106,7 +106,7 @@ def record(entry: dict) -> dict:
 
 def _last_version() -> str | None:
     for e in changelog(limit=1000):
-        if e.get("status") == "updated" and e.get("to"):
+        if e.get("status") == "updated" and e.get("to") and not e.get("kind"):  # not an APK entry
             return e["to"]
     return None
 

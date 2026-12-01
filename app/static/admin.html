@@ -35,9 +35,9 @@
   label { display:block; font-size:12px; color:var(--mute); margin:10px 0 4px; }
   label.check { display:flex; gap:8px; align-items:center; font-size:14px; color:var(--ink); }
   label.check input { width:auto; }
-  button.btn { font:inherit; font-weight:600; padding:7px 13px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button.btn, label.btn { display:inline-block; font:inherit; font-weight:600; padding:7px 13px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
   button.btn:disabled { opacity:.5; cursor:default; }
-  button.primary { background:var(--brand); border-color:var(--brand); color:#fff; }
+  .btn.primary { background:var(--brand); border-color:var(--brand); color:#fff; }
   button.danger { color:var(--bad); }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; }
   .stats { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px; }
@@ -118,6 +118,22 @@
       <div id="pairOut" class="secret hide"></div>
     </div>
     <div class="card"><h2>Phones</h2><div class="scroll"><table id="phones"></table></div></div>
+    <div class="card">
+      <h2>Gateway app</h2>
+      <div class="bar" style="align-items:flex-start;gap:20px">
+        <a id="apkQrLink" target="_blank" rel="noopener"><img id="apkQr" alt="QR code for the download page" width="160" height="160" style="background:#fff;border-radius:8px;padding:4px"></a>
+        <div style="flex:1 1 260px">
+          <p class="mute" style="margin-top:0">Scan with the Android phone, or open <a id="apkPage" target="_blank" rel="noopener"></a> on it, to download and install the app.</p>
+          <p id="apkInfo"></p>
+          <div class="bar hide" id="apkOwner">
+            <label class="btn primary" style="margin:0">Upload APK<input type="file" id="apkFile" accept=".apk,application/vnd.android.package-archive" class="hide"></label>
+            <button class="btn" id="apkFetch">Fetch from GitHub</button>
+            <button class="btn danger hide" id="apkDel">Remove</button>
+          </div>
+          <div id="apkMsg" class="mute"></div>
+        </div>
+      </div>
+    </div>
   </section>
 
   <section id="tab-apps" class="tab hide">
@@ -196,6 +212,13 @@
       <p id="sysver"></p>
       <ul id="syswait"></ul>
       <div class="bar"><button class="btn" id="syscheck">Check for updates</button><button class="btn primary hide" id="sysgo">Update now</button><span id="sysmsg" class="mute"></span></div>
+    </div>
+    <div class="card" id="appcard">
+      <h2>Gateway app (APK)</h2>
+      <p class="mute" style="margin-top:0">The app phones download from <a href="/app" target="_blank" rel="noopener">/app</a>. When the app's code changes, build a new APK: GitHub Actions builds it (or reuses a build of the same code) and it replaces the one on the download page.</p>
+      <p id="appstate"></p>
+      <ul id="appchanges"></ul>
+      <div class="bar"><button class="btn" id="appcheck">Check app code</button><button class="btn primary hide" id="appbuild">Build new APK</button><span id="appmsg" class="mute"></span></div>
     </div>
     <div class="card">
       <h2>Changelog</h2>
@@ -356,7 +379,8 @@ $("pairBtn").onclick = async () => {
     out.replaceChildren(h("div", { class: "code" }, r.code),
       h("p", { class: "mute" }, `Type this into the gateway app before ${new Date(r.expires_at).toLocaleTimeString()}. Server: `,
         h("span", { class: "mono" }, r.server || location.origin)),
-      h("p", { class: "mute" }, "One live code at a time: a new code replaces this one."));
+      h("p", { class: "mute" }, "One live code at a time: a new code replaces this one."),
+      h("p", { class: "mute" }, "App not installed on the phone yet? Scan the QR under Gateway app below."));
     const t = setInterval(async () => {
       if (tab !== "phones") return clearInterval(t);
       await loadPhones();
@@ -364,7 +388,41 @@ $("pairBtn").onclick = async () => {
     }, 5000);
   } catch (e) { notice("Could not make a code", h("p", {}, e.message)); }
 };
+async function loadApk() {
+  const r = await api("/apk");
+  $("apkQr").src = "/app/qr.svg"; $("apkQrLink").href = r.page_url;
+  $("apkPage").href = r.page_url; $("apkPage").textContent = r.page_url;
+  const a = r.apk;
+  $("apkInfo").textContent = a ? `Available: ${(a.size / 1048576).toFixed(1)} MB, added ${when(a.uploaded_at)}${a.by ? " by " + a.by : ""} · SHA-256 ${(a.sha256 || "").slice(0, 16)}…`
+    : "No app here yet: phones that open the page are told it is not available.";
+  $("apkInfo").className = a ? "" : "err";
+  $("apkOwner").classList.toggle("hide", !may("system.update"));
+  $("apkDel").classList.toggle("hide", !a);
+  $("apkFetch").classList.toggle("hide", !r.source_url);
+}
+$("apkFile").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  $("apkMsg").textContent = `Uploading ${(f.size / 1048576).toFixed(1)} MB…`;
+  try {
+    const r = await fetch("/admin/api/apk", { method: "PUT", body: f, headers: { ...(token ? { "X-Admin-Token": token } : {}), "Content-Type": "application/vnd.android.package-archive" } });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    $("apkMsg").textContent = "Uploaded. Phones can download it now.";
+  } catch (err) { $("apkMsg").textContent = "Not uploaded: " + err.message; }
+  loadApk();
+};
+$("apkFetch").onclick = async () => {
+  $("apkMsg").textContent = "Fetching the latest release from GitHub…"; $("apkFetch").disabled = true;
+  try { await api("/apk/fetch", { method: "POST" }); $("apkMsg").textContent = "Fetched. Phones can download it now."; }
+  catch (e) { $("apkMsg").textContent = "Not fetched: " + e.message; }
+  $("apkFetch").disabled = false; loadApk();
+};
+$("apkDel").onclick = async () => {
+  if (!await ask("Remove the app?", "Phones opening the download page are told it is not available until you add it again.", "Remove", true)) return;
+  await api("/apk", { method: "DELETE" }); $("apkMsg").textContent = ""; loadApk();
+};
 async function loadPhones() {
+  loadApk().catch(e => { $("apkInfo").textContent = e.message; });
   devicesCache = (await api("/devices")).devices;
   const manage = may("devices.manage");
   tbl($("phones"), ["Phone", "SIM", "State", "Last seen", "App", "Sent / failed / received", ""], devicesCache.map(d => h("tr", {},
@@ -585,14 +643,46 @@ function changeList(changes) {
   return (changes || []).map(c => h("li", {}, h("b", {}, c.subject), " ", h("span", { class: "mute" }, `${c.commit} · ${when(c.date)}`),
     c.details ? h("details", {}, h("summary", { class: "mute" }, "details"), h("pre", { class: "body" }, c.details)) : ""));
 }
+let appTimer = null, appWasBusy = false;
+async function loadAppBuild() {
+  const s = await api("/apk/build");
+  const a = s.apk, b = s.build || {};
+  const busy = ["starting", "queued", "building", "downloading"].includes(b.state);
+  const built = a ? (a.commit ? `built from ${a.commit}${a.run_number ? ` (run #${a.run_number})` : ""}` : "uploaded by hand") : "";
+  $("appstate").replaceChildren(
+    a ? `On the download page: ${(a.size / 1048576).toFixed(1)} MB, ${built}, added ${when(a.uploaded_at)}. ` : "No APK on the download page yet. ",
+    s.needs_build === true ? pill("new build needed", "queued") : s.needs_build === false ? pill("up to date", "sent") : pill("unknown", "expired"),
+    " ", h("span", { class: "mute" }, s.reason || ""));
+  $("appchanges").replaceChildren(...(s.needs_build !== false ? changeList(s.changes) : []));
+  const canBuild = may("system.update") && s.github?.configured && !busy && s.needs_build !== false;
+  $("appbuild").classList.toggle("hide", !canBuild);
+  $("appbuild").textContent = s.needs_build === null ? "Build APK from the latest code" : "Build new APK";
+  let msg = busy ? b.message : b.state === "failed" ? "Last build failed: " + (b.error || b.message) : b.state === "done" ? b.message : "";
+  if (may("system.update") && !s.github?.configured && s.needs_build !== false)
+    msg = "To build from here, set SMS_GITHUB_TOKEN in .env (a GitHub token for " + (s.github?.repo || "the repo") + " with Actions read and write) and restart get.sms.";
+  $("appmsg").replaceChildren(msg, b.run_url && (busy || b.state) ? h("a", { href: b.run_url, target: "_blank", rel: "noopener", style: "margin-left:6px" }, "run on GitHub") : "");
+  clearTimeout(appTimer);
+  if (appWasBusy && !busy) { appWasBusy = false; loadChanges(); return s; }  // finished: show the new entry
+  appWasBusy = busy;
+  if (busy && tab === "changes") appTimer = setTimeout(() => loadAppBuild().catch(() => {}), 10000);
+  return s;
+}
+$("appcheck").onclick = () => { $("appmsg").textContent = "Checking…"; loadAppBuild().catch(e => $("appmsg").textContent = e.message); };
+$("appbuild").onclick = async () => {
+  if (!await ask("Build a new Gateway app?", "GitHub Actions builds the APK from the latest app code (about 5–10 minutes), or reuses a build of the same code. It then replaces the one on the download page. Phones update by downloading it again.", "Build")) return;
+  try { await api("/apk/build", { method: "POST" }); } catch (e) { $("appmsg").textContent = e.message; return; }
+  loadAppBuild();
+};
 async function loadChanges() {
   $("syscard").classList.toggle("hide", !may("system.update"));
+  loadAppBuild().catch(e => { $("appstate").textContent = e.message; });
   const d = await api("/changelog");
   const v = d.current || {};
   $("sysver").textContent = v.commit ? `Running ${v.commit} (${v.branch}) · ${v.subject} · ${when(v.date)}` : "Version unknown (not a git checkout, e.g. Docker).";
   $("clog").replaceChildren(...(d.entries.length ? d.entries.map(e => h("div", { class: "card", style: "margin:10px 0" },
     h("p", { style: "margin-top:0" }, pill(e.status, e.status === "failed" ? "failed" : "sent"), " ",
-      h("b", {}, e.status === "failed" ? "Update failed" : e.from ? `${e.from} → ${e.to}` : `Version ${e.to}`), " ",
+      h("b", {}, e.kind === "apk" ? (e.status === "failed" ? "Gateway app build failed" : `Gateway app: ${e.from ? e.from + " → " : ""}${e.to}`) :
+        e.status === "failed" ? "Update failed" : e.from ? `${e.from} → ${e.to}` : `Version ${e.to}`), " ",
       h("span", { class: "mute" }, `${when(e.at)} · ${e.how}${e.by ? " by " + e.by : ""}`)),
     e.error ? h("pre", { class: "body" }, e.error) : "",
     e.changes?.length ? h("ul", {}, changeList(e.changes)) : h("p", { class: "mute" }, e.status === "failed" ? "Nothing changed: the previous version kept running." : "No change details."))) :

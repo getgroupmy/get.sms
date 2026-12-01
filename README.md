@@ -21,8 +21,10 @@ a Cloudflare tunnel to a `*.getcdn.link` hostname).
 | **Priority** | OTP first, then transactional and support, then marketing |
 | **Limits** | Per-app daily limit; one OTP per number every 30 s; messages expire if no phone sent them in time |
 | **Privacy** | Message text encrypted at rest (AES-256-GCM), erased 30 days after it is finished; API keys, device keys and pairing codes stored as hashes only |
+| **App download** | `https://sms.getcdn.link/app`: a QR code and a download button for the Gateway APK, to open on the phone itself. Owners upload the APK in Phones → Gateway app (or fetch it from the GitHub release) |
 | **Console** | Overview, Phones (pair, pause, remove), Apps (keys, webhooks, phones, limits), Messages (search, cancel, retry), Inbox, Send, Users and roles, Audit, Changelog |
 | **Updates** | Changelog tab: every version the server has run, and for owners a one-tap update (pull, install, check the new version starts, roll back if not, restart), as in get.ekyc |
+| **App builds** | Changelog tab → Gateway app: says whether the APK on `/app` was built from the latest app code, lists the app changes since, and builds a new APK on GitHub Actions with one tap (reusing a CI build of the same code when there is one) |
 
 ## How it works
 
@@ -168,11 +170,38 @@ compose service.
 
 ## Gateway phones
 
-The app is in [`gateway/`](gateway/README.md). Every push to `main` builds it and, with a release key
-in the repository's secrets, publishes it as the `gateway-latest` release:
-`https://github.com/getgroupmy/get.sms/releases/download/gateway-latest/getsms-gateway.apk`.
+The app is in [`gateway/`](gateway/README.md). Every push to `main` builds it (the APK is in the
+run's artifacts) and, with a release key in the repository's secrets, publishes it as the
+`gateway-latest` release.
 
-1. Install the APK on an Android 8+ phone with a SIM (allow "install unknown apps" once).
+Phones install it from **`https://sms.getcdn.link/app`**: a QR code to scan with the phone, and a
+download button on the phone itself. get.sms serves the APK from its own data folder. An owner adds
+it in the console under **Phones → Gateway app**: **Upload APK**, or **Fetch from GitHub** once the
+release is published (`SMS_APK_SOURCE_URL`). Uploads must be a real APK, and every upload is in the
+audit trail. Only owners can upload, because every gateway phone installs what is there.
+
+**When the app's code changes**, the console's **Changelog → Gateway app** says so. It compares
+the code the APK on `/app` was built from (`gateway/lib`, `gateway/android` and the pubspec files)
+with the latest code, and lists the app commits since. **Build new APK** then:
+1. reuses a CI build of exactly that code if one exists (CI builds on every push that changes
+   `gateway/`); otherwise it starts the "Gateway app" workflow on GitHub and waits for it
+   (about 5–10 minutes);
+2. downloads the APK and puts it on `/app`, with the commit and run it came from;
+3. adds an entry to the changelog.
+
+Phones get the new version by downloading it again from `/app`.
+
+This needs `SMS_GITHUB_TOKEN` in `.env`: a fine-grained GitHub token for `getgroupmy/get.sms` with
+**Actions: read and write**. GitHub requires a token to download build files even from a public
+repository. Restart get.sms after adding it.
+
+Until the repository has a release signing key (`ANDROID_KEYSTORE_BASE64` and the other
+`ANDROID_KEY*` secrets), each CI build is signed with a different throwaway key. Android then
+refuses to install a new build over the old one, so uninstall the app first and pair the phone
+again. Set the signing key once to avoid that.
+
+1. Open `https://sms.getcdn.link/app` on an Android 8+ phone with a SIM (or scan its QR), tap
+   **Download the app** and install it (allow "install unknown apps" for the browser once).
 2. Type the pairing code from **Phones**. The server field is `https://sms.getcdn.link` unless you
    change it (plain `http://` is accepted only for a LAN address, for testing).
 3. Allow SMS, phone and notifications, and **unrestricted battery use**, or Android pauses the
@@ -261,4 +290,5 @@ The gateway app: `cd gateway && flutter test` (see [`gateway/README.md`](gateway
 | `app/static/admin.html`, `guide.html` | The console and the integration guide |
 | `app/system.py` | Version, one-tap update and the changelog |
 | `scripts/install_macos.sh` | Native install on a Mac as a startup service |
+| `app/apk.py`, `app/routers/download.py`, `app/static/app.html` | The Gateway app download page (`/app`) |
 | `gateway/` | The Android Gateway app (Flutter + Kotlin) |
