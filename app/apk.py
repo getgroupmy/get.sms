@@ -18,8 +18,10 @@ from pathlib import Path
 import httpx
 import segno
 
+from . import apkinfo
 from .config import get_settings
 
+PACKAGE = "my.getgroup.getsms_gateway"  # the Gateway app: any other app is refused
 FILENAME = "getsms-gateway.apk"
 MAX_BYTES = 300 * 1024 * 1024  # a debug build is ~150 MB, a release build ~20 MB
 MEDIA_TYPE = "application/vnd.android.package-archive"
@@ -65,12 +67,19 @@ def _check(tmp: Path) -> None:
 def _install(tmp: Path, source: str, by: str | None, extra: dict | None = None) -> dict:
     """extra: what the APK was built from (commit, gateway tree, run), when known."""
     _check(tmp)
+    try:
+        man = apkinfo.read(tmp)
+    except (apkinfo.ApkInfoError, KeyError, ValueError) as exc:
+        raise ApkError(f"cannot read the app's version: {exc}") from exc
+    if man.get("package") != PACKAGE:
+        raise ApkError(f"this is {man.get('package') or 'an unknown app'}, not the get.sms Gateway ({PACKAGE})")
     h = hashlib.sha256()
     with tmp.open("rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     meta = {"sha256": h.hexdigest(), "source": source, "by": by,
-            "uploaded_at": datetime.now(UTC).isoformat(timespec="seconds"), **(extra or {})}
+            "uploaded_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "version_code": man["version_code"], "version_name": man.get("version_name"), **(extra or {})}
     os.replace(tmp, path())  # atomic: a phone downloading meanwhile gets the old or the new file whole
     (_dir() / "apk.json").write_text(json.dumps(meta))
     return info() or {}

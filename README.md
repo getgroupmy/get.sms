@@ -195,6 +195,26 @@ This needs `SMS_GITHUB_TOKEN` in `.env`: a fine-grained GitHub token for `getgro
 **Actions: read and write**. GitHub requires a token to download build files even from a public
 repository. Restart get.sms after adding it.
 
+### In-app updates
+
+Phones update the Gateway app themselves, from the APK on `/app`:
+
+1. In each check-in (every minute) the phone sends its build number. If `/app` has a newer build,
+   get.sms answers with its version, download address and SHA-256.
+2. With `SMS_APP_AUTO_UPDATE=true` (the default), the phone installs it by itself at the end of a
+   round, when no SMS is in hand. With `false`, the app only shows **Update to …**. Either way,
+   **Phones → Update app** in the console makes a phone install it at its next check-in.
+3. The phone downloads the APK, checks the SHA-256, and hands it to Android's installer. Android
+   installs it only over an app signed with the same key, so the release key (below) must be set.
+4. The first time, the app needs **Allow app updates** ("Install unknown apps") once, and Android
+   asks **Update?** on the phone. On Android 12 and newer, later updates install without a tap.
+5. The app restarts as the new version and the gateway comes back on by itself. Pairing, SIM and
+   settings stay. The console shows each phone's version, and the audit trail records each update.
+
+CI numbers every build with its run number, so each one is newer than the last. get.sms reads
+the version from the APK's manifest (uploads included), and refuses an APK that isn't the Gateway
+app (`my.getgroup.getsms_gateway`).
+
 ### The app's release signing key
 
 Android installs an update only if it is signed with the same key as the installed app. Without a

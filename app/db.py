@@ -79,6 +79,8 @@ class Device(Base):
     label: Mapped[str | None] = mapped_column(String(80))
     sim_number: Mapped[str | None] = mapped_column(String(32))
     app_version: Mapped[str | None] = mapped_column(String(40))
+    app_build: Mapped[int | None] = mapped_column(Integer)  # the app's versionCode, for in-app updates
+    update_requested: Mapped[bool] = mapped_column(Boolean, default=False)  # console: update at next check-in
     key_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)  # off: online but takes no SMS
     paired_by: Mapped[str | None] = mapped_column(String(60))
@@ -201,7 +203,25 @@ def init_db() -> None:
             cur.close()
 
     Base.metadata.create_all(_engine)
+    _migrate(_engine)
     _Session = sessionmaker(_engine, expire_on_commit=False)
+
+
+# Columns added after a database was first made (create_all only makes missing tables).
+_ADDED_COLUMNS = {
+    "devices": {"app_build": "INTEGER", "update_requested": "BOOLEAN NOT NULL DEFAULT 0"},
+}
+
+
+def _migrate(engine) -> None:  # noqa: ANN001
+    from sqlalchemy import inspect, text
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table, cols in _ADDED_COLUMNS.items():
+            have = {c["name"] for c in insp.get_columns(table)}
+            for name, ddl in cols.items():
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
 
 
 def after_commit(db: Session, fn) -> None:  # noqa: ANN001

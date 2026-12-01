@@ -41,6 +41,23 @@ abstract class SmsPlatform {
   /// Calls [resume] whenever the service is restarted without the gateway
   /// asking (by Android, after a restart, or by the watchdog).
   void onResume(Future<void> Function() resume);
+
+  /// This app's versionCode (null when Android does not say).
+  Future<int?> appBuild();
+
+  /// Whether Android lets this app install updates ("Install unknown apps").
+  Future<bool> canInstallUpdates();
+
+  /// Opens Android's "Install unknown apps" switch for this app.
+  Future<void> openInstallSettings();
+
+  /// Downloads [url], checks its SHA-256 is [sha256], and hands it to
+  /// Android's installer. On success the app is replaced and restarts.
+  Future<(UpdateOutcome, String?)> installUpdate(String url, String sha256);
+
+  /// Calls [handle] when Android refuses an update after it was handed over
+  /// (e.g. signed with another key).
+  void onUpdateFailed(void Function(String error) handle);
 }
 
 class MethodChannelSmsPlatform implements SmsPlatform {
@@ -109,7 +126,44 @@ class MethodChannelSmsPlatform implements SmsPlatform {
   Future<void> requestBatteryExemption() => _methods.invokeMethod('requestBatteryExemption');
 
   Future<void> Function()? _resume;
+  void Function(String error)? _updateFailed;
   bool _handling = false;
+
+  @override
+  void onUpdateFailed(void Function(String error) handle) {
+    _updateFailed = handle;
+    _handle();
+  }
+
+  @override
+  Future<int?> appBuild() async {
+    try {
+      return (await _methods.invokeMethod<num>('appBuild'))?.toInt();
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> canInstallUpdates() async => await _methods.invokeMethod<bool>('canInstallUpdates') ?? false;
+
+  @override
+  Future<void> openInstallSettings() => _methods.invokeMethod('openInstallSettings');
+
+  @override
+  Future<(UpdateOutcome, String?)> installUpdate(String url, String sha256) async {
+    try {
+      final r = await _methods.invokeMapMethod<String, Object?>('installUpdate', {'url': url, 'sha256': sha256});
+      final error = r?['error'] as String?;
+      return switch (r?['status']) {
+        'installing' => (UpdateOutcome.installing, null),
+        'needs_permission' => (UpdateOutcome.needsPermission, error),
+        _ => (UpdateOutcome.failed, error ?? 'The phone could not install it.'),
+      };
+    } on PlatformException catch (e) {
+      return (UpdateOutcome.failed, e.message ?? e.code);
+    }
+  }
 
   @override
   void onResume(Future<void> Function() resume) {
@@ -125,6 +179,9 @@ class MethodChannelSmsPlatform implements SmsPlatform {
       switch (call.method) {
         case 'resume':
           await _resume?.call();
+        case 'updateResult':
+          final a = call.arguments;
+          if (a is Map && a['status'] == 'failed') _updateFailed?.call('${a['error'] ?? 'not installed'}');
       }
     });
   }

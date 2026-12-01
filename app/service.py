@@ -96,15 +96,38 @@ def pair(db: Session, code: str, install_id: str, label: str | None, sim_number:
     return {"key": key, "device": d.id, "label": d.label}
 
 
-def heartbeat(db: Session, d: Device, label: str | None, sim_number: str | None, app_version: str | None) -> dict:
+def app_update_for(d: Device) -> dict | None:
+    """The newer Gateway app this phone should install, if any (the APK on /app)."""
+    from . import apk
+    a = apk.info()
+    if not a or not a.get("version_code") or not a.get("sha256"):
+        return None
+    if d.app_build is not None and d.app_build >= a["version_code"]:
+        return None
+    s = get_settings()
+    return {"version_code": a["version_code"], "version_name": a.get("version_name"),
+            "url": f"{s.public_url.rstrip('/')}/app/{apk.FILENAME}", "sha256": a["sha256"], "size": a.get("size"),
+            "install": "now" if d.update_requested else ("auto" if s.app_auto_update else "manual")}
+
+
+def heartbeat(db: Session, d: Device, label: str | None, sim_number: str | None, app_version: str | None,
+              app_build: int | None = None) -> dict:
     d.last_seen_at = utcnow()
+    if app_build is not None and app_build > 0:
+        if d.app_build is not None and app_build > d.app_build:
+            audit(db, "system", "device.app_updated", d.id, f"build {d.app_build} -> {app_build}")
+        d.app_build = app_build
     if not d.label and label:
         d.label = label.strip()[:80]
     if sim_number and sim_number.strip():
         d.sim_number = sim_number.strip()[:32]
     if app_version:
         d.app_version = app_version.strip()[:40]
-    return {"id": d.id, "label": d.label, "enabled": d.enabled, "poll_max_seconds": get_settings().poll_max_seconds}
+    update = app_update_for(d)
+    if update is None:
+        d.update_requested = False  # up to date: a console request is done
+    return {"id": d.id, "label": d.label, "enabled": d.enabled, "poll_max_seconds": get_settings().poll_max_seconds,
+            "update": update}
 
 
 # --- sending ----------------------------------------------------------------------------------

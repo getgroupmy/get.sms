@@ -29,16 +29,24 @@ class FakeBackend implements GatewayBackend {
   /// seconds (null: the field is missing, as from a database before 0236).
   Object? pollMaxSeconds;
 
+  /// What the heartbeat offers as a newer app (the server's `update`).
+  Map<String, Object?>? update;
+
+  /// The build numbers the phone sent.
+  final appBuilds = <int?>[];
+
   @override
   Future<GatewayHeartbeat> heartbeat({
     required String deviceId,
     String? label,
     String? simNumber,
     String? appVersion,
+    int? appBuild,
   }) async {
     _maybeFail();
     heartbeats.add(deviceId);
-    return GatewayHeartbeat.fromRow({'id': 'dev-1', 'poll_max_seconds': ?pollMaxSeconds});
+    appBuilds.add(appBuild);
+    return GatewayHeartbeat.fromRow({'id': 'dev-1', 'poll_max_seconds': ?pollMaxSeconds, 'update': ?update});
   }
 
   @override
@@ -118,6 +126,34 @@ class FakeSms implements SmsPlatform {
 
   @override
   void onResume(Future<void> Function() resume) => this.resume = resume;
+
+  int? build = 3;
+  bool canInstall = true;
+  int installSettingsOpened = 0;
+
+  /// Every install asked (url, sha256), and what the phone answers.
+  final installs = <(String, String)>[];
+  (UpdateOutcome, String?) installAnswer = (UpdateOutcome.installing, null);
+
+  void Function(String error)? updateFailed;
+
+  @override
+  void onUpdateFailed(void Function(String error) handle) => updateFailed = handle;
+
+  @override
+  Future<int?> appBuild() async => build;
+
+  @override
+  Future<bool> canInstallUpdates() async => canInstall;
+
+  @override
+  Future<void> openInstallSettings() async => installSettingsOpened++;
+
+  @override
+  Future<(UpdateOutcome, String?)> installUpdate(String url, String sha256) async {
+    installs.add((url, sha256));
+    return installAnswer;
+  }
 }
 
 class FakePermissions implements GatewayPermissions {

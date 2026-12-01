@@ -43,17 +43,40 @@ class GatewayEngine extends ChangeNotifier {
     required this.platform,
     required this.config,
     this.appVersion,
+    this.appBuild,
     this.pollEvery = const Duration(seconds: 5),
     this.pollQuietMax = defaultPollQuietMax,
     this.heartbeatEvery = const Duration(minutes: 1),
     this.schedule = true,
     DateTime Function()? now,
-  }) : _now = now ?? DateTime.now;
+  }) : _now = now ?? DateTime.now {
+    platform.onUpdateFailed((error) {
+      _updateStatus = 'Update failed: $error';
+      log.add(GatewayLogEntry(_now(), GatewayLogKind.error, _updateStatus!));
+      notifyListeners();
+    });
+  }
 
   final GatewayBackend backend;
   final SmsPlatform platform;
   final GatewayConfig Function() config;
   final String? appVersion;
+
+  /// This app's versionCode, sent with each heartbeat, so the server offers
+  /// only a newer app (in-app updates).
+  final int? appBuild;
+
+  /// A newer app the server offers, until it is installed.
+  AppUpdate? _update;
+  AppUpdate? get update => _update;
+
+  /// What happened to the last install attempt, for the screen.
+  String? _updateStatus;
+  String? get updateStatus => _updateStatus;
+  bool _updating = false;
+  bool get updating => _updating;
+  DateTime? _lastUpdateTry;
+  int? _lastUpdateCode;
 
   /// How often to ask for new SMS while busy, and at most how long to wait
   /// once quiet (`pollAfter`) while the server hasn't said otherwise: the
@@ -191,10 +214,12 @@ class GatewayEngine extends ChangeNotifier {
           label: c.label,
           simNumber: c.simNumber,
           appVersion: appVersion,
+          appBuild: appBuild,
         );
         _device = hb.device;
         _lastHeartbeat = now;
         _setQuietMax(hb.pollQuietMax);
+        _setUpdate(hb.update);
       }
       final device = _device!;
       await _flushInbound(device);
@@ -202,6 +227,20 @@ class GatewayEngine extends ChangeNotifier {
       await _sendJobs(device);
       _recovered();
       _nextPoll = _now().add(pollInterval);
+      // Nothing in hand now: every SMS of this round is sent and reported.
+      final u = _update;
+      if (u != null &&
+          _unreported.isEmpty &&
+          _inbound.isEmpty &&
+          shouldAutoInstall(
+            u,
+            appBuild: appBuild,
+            lastTry: _lastUpdateTry,
+            lastTriedCode: _lastUpdateCode,
+            now: _now(),
+          )) {
+        unawaited(installUpdate());
+      }
     } catch (e) {
       final refusal = gatewayRefusal(e);
       if (refusal != null) {
@@ -256,6 +295,47 @@ class GatewayEngine extends ChangeNotifier {
       _unreported.remove(job.id);
     }
     await _safe(() => platform.startService(_serviceText()));
+  }
+
+  void _setUpdate(AppUpdate? u) {
+    final offer = u != null && (appBuild == null || u.versionCode > appBuild!) ? u : null;
+    if (offer?.versionCode == _update?.versionCode && offer?.install == _update?.install) return;
+    _update = offer;
+    if (offer != null) _info('App update available: ${offer.label}.');
+    notifyListeners();
+  }
+
+  /// Installs the offered update: downloads it, checks it, hands it to
+  /// Android. On success Android replaces the app and it starts again by
+  /// itself (MY_PACKAGE_REPLACED); the gateway comes back on if it was on.
+  Future<UpdateOutcome?> installUpdate() async {
+    final u = _update;
+    if (u == null || _updating) return null;
+    _updating = true;
+    _lastUpdateTry = _now();
+    _lastUpdateCode = u.versionCode;
+    _updateStatus = 'Downloading ${u.label}…';
+    _info('Updating the app to ${u.label}.');
+    notifyListeners();
+    try {
+      final (outcome, error) = await platform.installUpdate(u.url, u.sha256);
+      _updateStatus = switch (outcome) {
+        UpdateOutcome.installing => 'Installing ${u.label}… If Android asks, tap Update.',
+        UpdateOutcome.needsPermission => 'Allow this app to install updates (Install unknown apps), then try again.',
+        UpdateOutcome.failed => 'Update failed: ${error ?? 'unknown error'}',
+      };
+      log.add(
+        GatewayLogEntry(
+          _now(),
+          outcome == UpdateOutcome.failed ? GatewayLogKind.error : GatewayLogKind.info,
+          _updateStatus!,
+        ),
+      );
+      return outcome;
+    } finally {
+      _updating = false;
+      notifyListeners();
+    }
   }
 
   /// Takes the admin's longest quiet wait from a heartbeat (null: keep

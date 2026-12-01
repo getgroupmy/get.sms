@@ -31,6 +31,7 @@ class Heartbeat(BaseModel):
     label: str | None = Field(None, max_length=80)
     sim_number: str | None = Field(None, max_length=32)
     app_version: str | None = Field(None, max_length=40)
+    app_build: int | None = Field(None, ge=0, le=2_100_000_000, description="The app's versionCode")
 
 
 class Claim(BaseModel):
@@ -57,7 +58,7 @@ def pair(body: Pair, db: Session = Depends(get_db)):
 
 @router.post("/heartbeat")
 def heartbeat(body: Heartbeat, db: Session = Depends(get_db), d: Device = Depends(require_device)):
-    return service.heartbeat(db, d, body.label, body.sim_number, body.app_version)
+    return service.heartbeat(db, d, body.label, body.sim_number, body.app_version, body.app_build)
 
 
 @router.post("/claim")
