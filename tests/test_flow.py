@@ -179,3 +179,32 @@ def test_message_text_is_encrypted_at_rest(client):
     with session_scope() as db:
         raw = db.execute(text("select body from messages where id = :i"), {"i": mid}).scalar()
     assert b"secret text 42" not in raw
+
+
+def test_phone_name_follows_the_app_unless_named_in_the_console(client):
+    code = client.post("/admin/api/devices/pair-code", json={}, headers=ADMIN).json()["code"]
+    r = client.post("/gateway/pair", json={"code": code, "device_id": "name-1"}).json()
+    phone = {"X-Device-Key": r["key"]}
+
+    def name():
+        return next(d for d in client.get("/admin/api/devices", headers=ADMIN).json()["devices"]
+                    if d["id"] == r["device"])["label"]
+    assert name() == "Gateway phone", "no name anywhere at pairing"
+    client.post("/gateway/heartbeat", json={"label": "Office Huawei"}, headers=phone)
+    assert name() == "Office Huawei", "the name typed in the app after pairing"
+    client.post("/gateway/heartbeat", json={"label": "Office Huawei 2"}, headers=phone)
+    assert name() == "Office Huawei 2", "renamed in the app"
+    client.patch(f"/admin/api/devices/{r['device']}", json={"label": "Front desk"}, headers=ADMIN)
+    client.post("/gateway/heartbeat", json={"label": "Office Huawei 2"}, headers=phone)
+    assert name() == "Front desk", "the console's name wins"
+    client.patch(f"/admin/api/devices/{r['device']}", json={"label": ""}, headers=ADMIN)
+    client.post("/gateway/heartbeat", json={"label": "Office Huawei 3"}, headers=phone)
+    assert name() == "Office Huawei 3", "cleared in the console: the app's name again"
+
+
+def test_name_on_the_pairing_code_is_kept(client):
+    code = client.post("/admin/api/devices/pair-code", json={"label": "Maxis line"}, headers=ADMIN).json()["code"]
+    r = client.post("/gateway/pair", json={"code": code, "device_id": "name-2", "label": "Whatever"}).json()
+    client.post("/gateway/heartbeat", json={"label": "Something else"}, headers={"X-Device-Key": r["key"]})
+    d = next(d for d in client.get("/admin/api/devices", headers=ADMIN).json()["devices"] if d["id"] == r["device"])
+    assert d["label"] == "Maxis line"
