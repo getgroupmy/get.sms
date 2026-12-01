@@ -60,6 +60,30 @@ class Settings(BaseSettings):
     apk_workflow: str = "gateway.yml"
     cors_origins: str = ""  # comma separated; empty = no CORS
 
+    # --- Bulk360 (sms.360.my): a paid route besides the phones ---------------------------------
+    # From Bulk360's Configurations > HTTP API > Create Connection. Empty: no Bulk360 route.
+    bulk360_key: str = ""  # APP_KEY
+    bulk360_secret: str = ""  # APP_SECRET
+    # The secret last part of the delivery-report address Bulk360 calls:
+    # {public_url}/bulk360/dn/{bulk360_dn_token}. Empty: delivery reports are refused.
+    bulk360_dn_token: str = ""
+    bulk360_url: str = "https://sms.360.my/gw/bulk360/v3_0/send.php"
+    bulk360_balance_url: str = "https://sms.360.my/api/balance/v3_0/getBalance"
+    # Route "fallback": a queued SMS no phone has taken after this many seconds goes by Bulk360
+    # (at once when none of the app's phones is online, or after the phones used up their tries).
+    fallback_after_seconds: int = 60
+
+    @property
+    def bulk360_enabled(self) -> bool:
+        return bool(self.bulk360_key.strip() and self.bulk360_secret.strip())
+
+    @field_validator("bulk360_dn_token")
+    @classmethod
+    def _dn_token_strong(cls, v: str) -> str:
+        if v and len(v) < 24:
+            raise ValueError("SMS_BULK360_DN_TOKEN must be at least 24 characters (or empty)")
+        return v
+
     @field_validator("admin_token")
     @classmethod
     def _admin_token_strong(cls, v: str) -> str:

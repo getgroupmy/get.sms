@@ -101,6 +101,7 @@
   <section id="tab-overview" class="tab hide">
     <div class="stats" id="stats"></div>
     <div class="card"><h2>Phones</h2><div class="scroll"><table id="ovPhones"></table></div></div>
+    <div class="card"><h2>Bulk360</h2><div id="ovB360" class="mute"></div></div>
     <div class="card">
       <h2>Link an app</h2>
       <p class="mute">Create an app under <b>Apps</b> to get its API key, then send with
@@ -144,6 +145,7 @@
         <div><label>Webhook URL (optional)</label><input id="anHook" placeholder="https://app.example.com/hooks/sms"></div>
         <div><label>Name in OTP texts (optional)</label><input id="anSender" placeholder="GET.ride" maxlength="40"></div>
         <div><label>Daily limit (optional)</label><input id="anLimit" type="number" min="1" placeholder="no limit"></div>
+        <div><label>Sends by</label><select id="anRoute"></select></div>
       </div>
       <label>Phones that carry its SMS (none ticked: any phone)</label><div id="anDevices" class="bar"></div>
       <label class="check"><input id="anInbound" type="checkbox"> Hand it the SMS these phones receive</label>
@@ -368,6 +370,31 @@ async function loadOverview() {
       h("td", { class: "nowrap" }, ago(x.last_seen_at)), h("td", {}, x.sent), h("td", {}, x.failed), h("td", {}, x.received))),
       "No phone paired yet: open Phones.");
   }
+  loadBulk360().catch(() => {});
+}
+const ROUTES = { phones: "Phones", bulk360: "Bulk360 (paid)", fallback: "Phones, then Bulk360" };
+let b360 = { enabled: false };
+function routeOptions(sel, cur) {
+  sel.replaceChildren(...Object.entries(ROUTES).filter(([k]) => k === "phones" || b360.enabled || k === cur)
+    .map(([k, v]) => h("option", { value: k }, v)));
+  sel.value = cur || "phones";
+}
+async function loadBulk360() {
+  b360 = await api("/bulk360");
+  const box = $("ovB360");
+  if (!b360.enabled) {
+    box.replaceChildren(h("p", {}, "Not set up. Put SMS_BULK360_KEY and SMS_BULK360_SECRET (from Bulk360's Configurations → HTTP API) in get.sms's .env and restart. Then choose Bulk360 or “Phones, then Bulk360” for an app under Apps."));
+    return;
+  }
+  const items = [h("p", {}, pill("ready", "sent"), " Apps set to Bulk360 send through it; apps set to “Phones, then Bulk360” use it when no phone sends within ",
+    String(b360.fallback_after_seconds), " s.")];
+  items.push(h("p", {}, "Balance: ", b360.last_balance ? h("b", {}, `${b360.last_currency || ""} ${b360.last_balance}`) : "not known yet",
+    b360.last_at ? h("span", {}, " (" + ago(b360.last_at) + ")") : "", " ",
+    may("clients.manage") ? h("button", { class: "btn", onclick: async () => { const r = await api("/bulk360/balance", { method: "POST" }); if (r.error) notice("Balance", h("p", {}, r.error)); loadBulk360(); } }, "Check") : ""));
+  if (b360.last_error) items.push(h("p", { class: "failed" }, "Last account error: " + b360.last_error));
+  if (b360.delivery_report_url) items.push(h("p", {}, "Delivery Notification Hook to paste in Bulk360 (Configurations → HTTP API): ", h("span", { class: "mono" }, b360.delivery_report_url)));
+  else if (!b360.delivery_reports) items.push(h("p", {}, "Delivery reports are off: set SMS_BULK360_DN_TOKEN to turn them on."));
+  box.replaceChildren(...items);
 }
 
 // --- phones ---------------------------------------------------------------------------
@@ -490,11 +517,14 @@ async function loadApps() {
   if (may("devices.view")) devicesCache = (await api("/devices")).devices;
   $("newAppCard").classList.toggle("hide", !may("clients.manage"));
   devicePicker($("anDevices"), []);
+  await loadBulk360().catch(() => {});
+  routeOptions($("anRoute"), "phones");
   appsCache = (await api("/clients")).clients;
   const manage = may("clients.manage");
-  tbl($("apps"), ["App", "Key", "Phones", "Inbound", "Today", "Webhook", ""], appsCache.map(c => h("tr", {},
+  tbl($("apps"), ["App", "Key", "Sends by", "Phones", "Inbound", "Today", "Webhook", ""], appsCache.map(c => h("tr", {},
     h("td", {}, h("div", {}, c.name, " ", c.active ? "" : pill("revoked", "failed")), h("div", { class: "mute mono" }, c.id)),
     h("td", { class: "mono nowrap" }, c.key_prefix + "…"),
+    h("td", { class: "nowrap" }, ROUTES[c.route] || c.route),
     h("td", {}, c.device_ids.length ? c.device_ids.map(devName).join(", ") : h("span", { class: "mute" }, "any")),
     h("td", {}, c.receive_inbound ? "yes" : "no"),
     h("td", { class: "nowrap" }, c.sent_today + (c.daily_limit ? ` / ${c.daily_limit}` : "")),
@@ -511,7 +541,7 @@ $("anCreate").onclick = async () => {
   try {
     const r = await api("/clients", { method: "POST", body: { name: $("anName").value.trim(), webhook_url: $("anHook").value.trim() || null,
       sender_name: $("anSender").value.trim() || null, daily_limit: +$("anLimit").value || null,
-      device_ids: picked($("anDevices")), receive_inbound: $("anInbound").checked } });
+      device_ids: picked($("anDevices")), receive_inbound: $("anInbound").checked, route: $("anRoute").value } });
     ["anName", "anHook", "anSender", "anLimit"].forEach(i => $(i).value = ""); $("anInbound").checked = false;
     await loadApps();
     showSecrets(`${r.name} is linked`, r);
@@ -523,9 +553,10 @@ function editApp(c) {
   const sender = h("input", { value: c.sender_name || "", maxlength: 40 }), limit = h("input", { type: "number", min: 0, value: c.daily_limit || "" });
   const inbound = h("input", { type: "checkbox", checked: c.receive_inbound }), active = h("input", { type: "checkbox", checked: c.active });
   const devs = h("div", { class: "bar" }); devicePicker(devs, c.device_ids);
+  const route = h("select", {}); routeOptions(route, c.route);
   const err = h("div", { class: "err" });
   f.replaceChildren(h("h2", {}, "Edit " + c.name), h("label", {}, "Name"), name, h("label", {}, "Webhook URL (empty: none)"), hook,
-    h("label", {}, "Name in OTP texts"), sender, h("label", {}, "Daily limit (0: none)"), limit,
+    h("label", {}, "Name in OTP texts"), sender, h("label", {}, "Daily limit (0: none)"), limit, h("label", {}, "Sends by"), route,
     h("label", {}, "Phones (none ticked: any phone)"), devs,
     h("label", { class: "check" }, inbound, "Hand it the SMS these phones receive"),
     h("label", { class: "check" }, active, "Key active (untick to revoke)"), err,
@@ -533,7 +564,7 @@ function editApp(c) {
       ev.preventDefault();
       try {
         const body = { name: name.value.trim(), sender_name: sender.value, daily_limit: +limit.value || 0, device_ids: picked(devs),
-                       receive_inbound: inbound.checked, active: active.checked };
+                       receive_inbound: inbound.checked, active: active.checked, route: route.value };
         if (hook.value.trim()) body.webhook_url = hook.value.trim(); else body.clear_webhook = true;
         const r = await api(`/clients/${c.id}`, { method: "PATCH", body });
         $("dlg").close(); await loadApps();
@@ -608,8 +639,9 @@ async function loadMessages(reset) {
   const manage = may("messages.manage"), body = may("messages.body");
   const rows = r.messages.map(m => h("tr", {},
     h("td", { class: "nowrap" }, when(m.created_at)), h("td", { class: "nowrap mono" }, m.to),
-    h("td", {}, pill(m.status), m.error ? h("div", { class: "mute" }, m.error) : ""),
-    h("td", {}, m.app || ""), h("td", {}, m.channel), h("td", {}, m.device || ""),
+    h("td", {}, pill(m.status), m.delivery ? h("div", {}, pill(m.delivery, m.delivery === "delivered" ? "sent" : m.delivery === "undelivered" ? "failed" : "")) : "",
+      m.error ? h("div", { class: "mute" }, m.error) : ""),
+    h("td", {}, m.app || ""), h("td", {}, m.channel), h("td", {}, m.device || (m.provider === "bulk360" ? "Bulk360" : "")),
     body ? h("td", { class: "body" }, m.body ?? h("span", { class: "mute" }, "erased")) : "",
     h("td", { class: "mute mono" }, m.external_ref || m.id),
     h("td", { class: "acts" }, manage && m.status === "queued" ? h("button", { class: "btn", onclick: () => api(`/messages/${m.id}/cancel`, { method: "POST" }).then(() => loadMessages(true)) }, "Cancel") : "",
@@ -651,14 +683,17 @@ $("sBody").addEventListener("input", () => {
 async function loadSend() {
   if (may("devices.view")) devicesCache = (await api("/devices")).devices;
   if (may("clients.view")) appsCache = (await api("/clients")).clients;
-  $("sDev").replaceChildren(h("option", { value: "" }, "Any online phone"), ...devicesCache.map(d => h("option", { value: d.id }, `${d.label || d.id}${d.online ? "" : " (offline)"}`)));
+  await loadBulk360().catch(() => {});
+  $("sDev").replaceChildren(h("option", { value: "" }, "Any online phone"), ...devicesCache.map(d => h("option", { value: d.id }, `${d.label || d.id}${d.online ? "" : " (offline)"}`)),
+    ...(b360.enabled ? [h("option", { value: "bulk360" }, "Bulk360 (paid)")] : []));
   $("sApp").replaceChildren(h("option", { value: "" }, "Console"), ...appsCache.map(c => h("option", { value: c.id }, c.name)));
 }
 $("sGo").onclick = async () => {
   showErr($("sErr")); $("sOut").textContent = "";
   try {
     const m = await api("/messages", { method: "POST", body: { to: $("sTo").value, body: $("sBody").value,
-      device_id: $("sDev").value || null, client_id: $("sApp").value || null } });
+      device_id: $("sDev").value && $("sDev").value !== "bulk360" ? $("sDev").value : null,
+      route: $("sDev").value === "bulk360" ? "bulk360" : null, client_id: $("sApp").value || null } });
     $("sOut").textContent = `Queued for ${m.to} (${m.segments} SMS), id ${m.id}. Follow it under Messages.`;
     $("sBody").value = ""; $("sCount").textContent = "";
   } catch (e) { showErr($("sErr"), e); }

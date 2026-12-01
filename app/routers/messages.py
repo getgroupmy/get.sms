@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -23,6 +24,8 @@ class SendSms(BaseModel):
     external_ref: str | None = Field(None, max_length=200, description="Your own id, returned in webhooks")
     ttl_minutes: int | None = Field(None, ge=1, le=10080, description="Expire if not sent by then")
     device_id: str | None = Field(None, max_length=40, description="Send only from this phone")
+    route: Literal["phones", "bulk360", "fallback"] | None = Field(
+        None, description="phones, bulk360 (paid) or fallback (phones, then Bulk360); default: the app's route")
 
 
 class SendBatch(BaseModel):
@@ -48,7 +51,8 @@ def message_out(m: Message, with_body: bool = False) -> dict:
     out = {"id": m.id, "to": m.to_phone, "status": m.status, "channel": m.channel, "segments": m.segments,
            "external_ref": m.external_ref, "attempts": m.attempts, "error": m.error, "device_id": m.device_id,
            "created_at": iso(m.created_at), "sent_at": iso(m.sent_at), "expires_at": iso(m.expires_at),
-           "finished_at": iso(m.finished_at)}
+           "finished_at": iso(m.finished_at), "route": m.route, "provider": m.provider,
+           "delivery": m.delivery, "delivered_at": iso(m.delivered_at), "operator": m.operator}
     if with_body:
         out["body"] = m.body
     return out
@@ -63,7 +67,7 @@ def _queue(db: Session, client: ApiClient, body: SendSms) -> Message:
     try:
         return service.enqueue(db, client=client, actor=f"client:{client.id}", to=body.to, body=body.body,
                                channel=body.channel, external_ref=body.external_ref, ttl_minutes=body.ttl_minutes,
-                               device_id=body.device_id)
+                               device_id=body.device_id, route=body.route)
     except service.QueueError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
 
@@ -221,6 +225,6 @@ def devices(db: Session = Depends(get_db), client: ApiClient = Depends(require_c
 
 @router.get("/me", summary="This app, its limit and today's use")
 def me(db: Session = Depends(get_db), client: ApiClient = Depends(require_client)):
-    return {"id": client.id, "name": client.name, "daily_limit": client.daily_limit,
+    return {"id": client.id, "name": client.name, "daily_limit": client.daily_limit, "route": client.route,
             "sent_today": service.sent_today(db, client.id), "receive_inbound": client.receive_inbound,
             "webhook": bool(client.webhook_url)}

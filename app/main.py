@@ -10,11 +10,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import select
 
-from . import service
+from . import bulk360, service
 from .auth import GatewayRefused, gateway_refused_handler
 from .config import get_settings
 from .db import Device, init_db, session_scope
 from .routers import admin, download, gateway, messages, session
+from .routers import bulk360 as bulk360_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("getsms")
@@ -43,8 +44,10 @@ async def lifespan(_: FastAPI):
         log.exception("could not record the running version")
     _stop.clear()
     threading.Thread(target=_background, daemon=True).start()
+    threading.Thread(target=bulk360.loop, args=(_stop,), daemon=True).start()  # idle unless set up
     yield
     _stop.set()
+    bulk360.wake()
 
 
 app = FastAPI(title="get.sms", version=VERSION, lifespan=lifespan,
@@ -60,6 +63,7 @@ app.include_router(gateway.router)
 app.include_router(admin.router)
 app.include_router(session.router)
 app.include_router(download.router)
+app.include_router(bulk360_router.router)
 
 
 @app.get("/health", tags=["system"])
@@ -68,7 +72,8 @@ def health():
     with session_scope() as db:
         devices = db.scalars(select(Device)).all()
         online = sum(1 for d in devices if d.enabled and service.is_online(d))
-    return {"status": "ok" if online else "no_phone_online", "version": VERSION, "phones_online": online}
+    return {"status": "ok" if online else "no_phone_online", "version": VERSION, "phones_online": online,
+            "bulk360": get_settings().bulk360_enabled}
 
 
 @app.get("/", include_in_schema=False)

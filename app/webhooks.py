@@ -1,7 +1,8 @@
 """Signed webhook delivery, so a linked app learns what happened without polling.
 
 Signature: X-GetSMS-Signature = "sha256=" + HMAC_SHA256(secret, f"{timestamp}.{body}")
-Events: message.sent, message.failed, message.expired, sms.received.
+Events: message.sent, message.failed, message.expired, message.delivered and message.undelivered
+(Bulk360 delivery reports), sms.received.
 """
 from __future__ import annotations
 
@@ -38,6 +39,8 @@ def message_payload(m: Message) -> dict:
         "error": m.error,
         "attempts": m.attempts,
         "device_id": m.device_id,
+        "provider": m.provider,
+        "delivery": m.delivery,
         "sent_at": iso(m.sent_at),
         "finished_at": iso(m.finished_at),
     }
@@ -102,6 +105,13 @@ def client_event(owner: object, client: ApiClient, payload: dict) -> None:
 
 def message_event(m: Message) -> None:
     _send(m, m.client, message_payload(m), m.id)
+
+
+def delivery_event(m: Message) -> None:
+    """Bulk360's delivery report: message.delivered or message.undelivered (the status stays "sent")."""
+    payload = message_payload(m) | {"event": f"message.{m.delivery}", "delivery_error": m.delivery_error,
+                                    "operator": m.operator, "delivered_at": iso(m.delivered_at)}
+    _send(m, m.client, payload, m.id)
 
 
 def inbound_event(i: Inbound, clients: list[ApiClient]) -> None:

@@ -67,6 +67,9 @@ class ApiClient(Base):
     sender_name: Mapped[str | None] = mapped_column(String(40))  # {app} in OTP texts
     daily_limit: Mapped[int | None] = mapped_column(Integer)  # SMS per UTC day; None = no limit
     sms_otp: Mapped[dict | None] = mapped_column(JSON)  # OTP by SMS request settings (app/smsotp.py)
+    # How its SMS leave: "phones" (the gateway phones), "bulk360" (the paid Bulk360 route), or
+    # "fallback" (phones first, Bulk360 when no phone sends it in time).
+    route: Mapped[str] = mapped_column(String(20), default="phones")
     created_by: Mapped[str | None] = mapped_column(String(60), index=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
@@ -123,6 +126,13 @@ class Message(Base):
     status: Mapped[str] = mapped_column(String(20), index=True, default="queued")
     device_id: Mapped[str | None] = mapped_column(ForeignKey("devices.id", ondelete="SET NULL"), index=True)
     pin_device_id: Mapped[str | None] = mapped_column(String(40))  # only this phone may send it
+    route: Mapped[str] = mapped_column(String(20), default="phones")  # phones | bulk360 | fallback
+    provider: Mapped[str | None] = mapped_column(String(20))  # what sent it: "phone" or "bulk360"
+    provider_ref: Mapped[str | None] = mapped_column(String(80), index=True)  # Bulk360's reference id
+    delivery: Mapped[str | None] = mapped_column(String(20))  # Bulk360 report: delivered, undelivered, sent...
+    delivery_error: Mapped[str | None] = mapped_column(String(20))  # the telco's error code, if any
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime)
+    operator: Mapped[str | None] = mapped_column(String(20))  # digi, maxis, umobile, celcom...
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(String(500))
     created_by: Mapped[str | None] = mapped_column(String(80))  # "client:<id>" or "admin:<user>"
@@ -221,7 +231,10 @@ _ADDED_COLUMNS = {
     "devices": {"app_build": "INTEGER", "update_requested": "BOOLEAN NOT NULL DEFAULT 0",
                 "label_from_console": "BOOLEAN NOT NULL DEFAULT 0", "app_cert": "VARCHAR(64)",
                 "update_refused_code": "INTEGER"},
-    "api_clients": {"sms_otp": "JSON"},
+    "api_clients": {"sms_otp": "JSON", "route": "VARCHAR(20) NOT NULL DEFAULT 'phones'"},
+    "messages": {"route": "VARCHAR(20) NOT NULL DEFAULT 'phones'", "provider": "VARCHAR(20)",
+                 "provider_ref": "VARCHAR(80)", "delivery": "VARCHAR(20)", "delivery_error": "VARCHAR(20)",
+                 "delivered_at": "DATETIME", "operator": "VARCHAR(20)"},
     "otps": {"source": "VARCHAR(20) NOT NULL DEFAULT 'api'"},
     "inbound": {"client_id": "VARCHAR(40)", "handled": "VARCHAR(120)"},
 }
@@ -236,6 +249,9 @@ def _migrate(engine) -> None:  # noqa: ANN001
             for name, ddl in cols.items():
                 if name not in have:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                    if (table, name) == ("messages", "provider_ref"):
+                        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_messages_provider_ref "
+                                          "ON messages (provider_ref)"))
                     if (table, name) == ("devices", "label_from_console"):
                         # A phone already named (not the pairing placeholder) keeps its name.
                         conn.execute(text("UPDATE devices SET label_from_console = 1 "
