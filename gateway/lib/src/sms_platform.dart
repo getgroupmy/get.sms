@@ -45,6 +45,9 @@ abstract class SmsPlatform {
   /// This app's versionCode (null when Android does not say).
   Future<int?> appBuild();
 
+  /// SHA-256 of this app's signing certificate (null when Android does not say).
+  Future<String?> appCert();
+
   /// Whether Android lets this app install updates ("Install unknown apps").
   Future<bool> canInstallUpdates();
 
@@ -145,6 +148,15 @@ class MethodChannelSmsPlatform implements SmsPlatform {
   }
 
   @override
+  Future<String?> appCert() async {
+    try {
+      return await _methods.invokeMethod<String>('appCert');
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  @override
   Future<bool> canInstallUpdates() async => await _methods.invokeMethod<bool>('canInstallUpdates') ?? false;
 
   @override
@@ -158,6 +170,7 @@ class MethodChannelSmsPlatform implements SmsPlatform {
       return switch (r?['status']) {
         'installing' => (UpdateOutcome.installing, null),
         'needs_permission' => (UpdateOutcome.needsPermission, error),
+        'signature_mismatch' => (UpdateOutcome.signatureMismatch, error),
         _ => (UpdateOutcome.failed, error ?? 'The phone could not install it.'),
       };
     } on PlatformException catch (e) {

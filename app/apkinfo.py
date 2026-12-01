@@ -92,3 +92,51 @@ def manifest_info(axml: bytes) -> dict:
 def read(apk_path: Path | str) -> dict:
     with zipfile.ZipFile(apk_path) as z:
         return manifest_info(z.read("AndroidManifest.xml"))
+
+
+# --- the signing certificate (APK Signature Scheme v2 / v3) -------------------------------------------
+APK_SIG_MAGIC = b"APK Sig Block 42"
+SIG_V2, SIG_V3 = 0x7109871A, 0xF05368C0
+
+
+def _lp(buf: bytes, pos: int) -> tuple[bytes, int]:
+    """A uint32-length-prefixed field at pos: (its bytes, the position after it)."""
+    (n,) = struct.unpack_from("<I", buf, pos)
+    if pos + 4 + n > len(buf):
+        raise ApkInfoError("truncated signing block")
+    return buf[pos + 4:pos + 4 + n], pos + 4 + n
+
+
+def _signing_block(data: bytes) -> bytes:
+    eocd = data.rfind(b"PK\x05\x06", max(0, len(data) - 65_557))
+    if eocd < 0:
+        raise ApkInfoError("not a zip file")
+    (cd_offset,) = struct.unpack_from("<I", data, eocd + 16)
+    if data[cd_offset - 16:cd_offset] != APK_SIG_MAGIC:
+        raise ApkInfoError("no APK Signing Block (signed with v1 only?)")
+    (size,) = struct.unpack_from("<Q", data, cd_offset - 24)
+    start = cd_offset - size - 8
+    return data[start + 8:cd_offset - 24]  # the id-value pairs
+
+
+def cert_sha256(apk_path: Path | str) -> str:
+    """SHA-256 of the APK's (first) signing certificate, lower-case hex, as apksigner prints it."""
+    import hashlib
+    data = Path(apk_path).read_bytes()
+    pairs = _signing_block(data)
+    pos, found = 0, {}
+    while pos + 12 <= len(pairs):
+        (n,) = struct.unpack_from("<Q", pairs, pos)
+        (pid,) = struct.unpack_from("<I", pairs, pos + 8)
+        found[pid] = pairs[pos + 12:pos + 8 + n]
+        pos += 8 + n
+    block = found.get(SIG_V3) or found.get(SIG_V2)
+    if block is None:
+        raise ApkInfoError("no v2/v3 signature")
+    signers, _ = _lp(block, 0)
+    signer, _ = _lp(signers, 0)
+    signed_data, _ = _lp(signer, 0)
+    _digests, p = _lp(signed_data, 0)
+    certs, _ = _lp(signed_data, p)
+    cert, _ = _lp(certs, 0)
+    return hashlib.sha256(cert).hexdigest()

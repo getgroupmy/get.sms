@@ -32,8 +32,10 @@ class FakeBackend implements GatewayBackend {
   /// What the heartbeat offers as a newer app (the server's `update`).
   Map<String, Object?>? update;
 
-  /// The build numbers the phone sent.
+  /// The build numbers, certificates and refused builds the phone sent.
   final appBuilds = <int?>[];
+  final appCerts = <String?>[];
+  final refusals = <int?>[];
 
   @override
   Future<GatewayHeartbeat> heartbeat({
@@ -42,10 +44,14 @@ class FakeBackend implements GatewayBackend {
     String? simNumber,
     String? appVersion,
     int? appBuild,
+    String? appCert,
+    int? updateRefused,
   }) async {
     _maybeFail();
     heartbeats.add(deviceId);
     appBuilds.add(appBuild);
+    appCerts.add(appCert);
+    refusals.add(updateRefused);
     return GatewayHeartbeat.fromRow({'id': 'dev-1', 'poll_max_seconds': ?pollMaxSeconds, 'update': ?update});
   }
 
@@ -142,6 +148,11 @@ class FakeSms implements SmsPlatform {
 
   @override
   Future<int?> appBuild() async => build;
+
+  String? cert = 'a' * 64;
+
+  @override
+  Future<String?> appCert() async => cert;
 
   @override
   Future<bool> canInstallUpdates() async => canInstall;

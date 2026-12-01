@@ -514,7 +514,7 @@ class _AppUpdateCardState extends State<_AppUpdateCard> with WidgetsBindingObser
                 ),
               ),
             ],
-            if (u != null) ...[
+            if (u != null && u.versionCode != e.refusedCode) ...[
               const SizedBox(height: 8),
               FilledButton.icon(
                 key: const ValueKey('update-now'),

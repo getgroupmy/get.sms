@@ -393,7 +393,7 @@ async function loadApk() {
   $("apkQr").src = "/app/qr.svg"; $("apkQrLink").href = r.page_url;
   $("apkPage").href = r.page_url; $("apkPage").textContent = r.page_url;
   const a = r.apk;
-  $("apkInfo").textContent = a ? `Available: version ${a.version_name || "?"} (${a.version_code || "?"}), ${(a.size / 1048576).toFixed(1)} MB, added ${when(a.uploaded_at)}${a.by ? " by " + a.by : ""} · SHA-256 ${(a.sha256 || "").slice(0, 16)}…`
+  $("apkInfo").textContent = a ? `Available: version ${a.version_name || "?"} (${a.version_code || "?"}), ${(a.size / 1048576).toFixed(1)} MB, signing key ${(a.cert_sha256 || "unknown").slice(0, 12)}…, added ${when(a.uploaded_at)}${a.by ? " by " + a.by : ""} · SHA-256 ${(a.sha256 || "").slice(0, 16)}…`
     : "No app here yet: phones that open the page are told it is not available.";
   $("apkInfo").className = a ? "" : "err";
   $("apkOwner").classList.toggle("hide", !may("system.update"));
@@ -430,7 +430,8 @@ async function loadPhones() {
     h("td", { class: "nowrap" }, d.sim_number || ""), h("td", {}, phoneState(d)),
     h("td", { class: "nowrap" }, ago(d.last_seen_at)),
     h("td", {}, h("div", { class: "nowrap" }, (d.app_version || "") + (d.app_build ? ` (${d.app_build})` : "")),
-      d.update_requested ? pill("updating", "queued") : d.update_available ? pill("update available", "queued") : ""),
+      d.update_state === "needs_reinstall" ? h("span", { class: "pill failed", title: "The app on the download page is signed with another key than this phone's app, so Android will not install it as an update. Uninstall the app on the phone, install it from /app and pair it again (once)." }, "needs reinstall")
+        : d.update_requested ? pill("updating", "queued") : d.update_available ? pill("update available", "queued") : ""),
     h("td", {}, `${d.sent} / ${d.failed} / ${d.received}`),
     h("td", { class: "acts" }, manage ? [
       d.update_available && !d.update_requested ? h("button", { class: "btn primary", onclick: () => updatePhone(d) }, "Update app") : "",

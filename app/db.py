@@ -84,6 +84,8 @@ class Device(Base):
     app_version: Mapped[str | None] = mapped_column(String(40))
     app_build: Mapped[int | None] = mapped_column(Integer)  # the app's versionCode, for in-app updates
     update_requested: Mapped[bool] = mapped_column(Boolean, default=False)  # console: update at next check-in
+    app_cert: Mapped[str | None] = mapped_column(String(64))  # SHA-256 of the app's signing certificate
+    update_refused_code: Mapped[int | None] = mapped_column(Integer)  # a build the app found signed with another key
     key_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)  # off: online but takes no SMS
     paired_by: Mapped[str | None] = mapped_column(String(60))
@@ -217,7 +219,8 @@ def init_db() -> None:
 # Columns added after a database was first made (create_all only makes missing tables).
 _ADDED_COLUMNS = {
     "devices": {"app_build": "INTEGER", "update_requested": "BOOLEAN NOT NULL DEFAULT 0",
-                "label_from_console": "BOOLEAN NOT NULL DEFAULT 0"},
+                "label_from_console": "BOOLEAN NOT NULL DEFAULT 0", "app_cert": "VARCHAR(64)",
+                "update_refused_code": "INTEGER"},
     "api_clients": {"sms_otp": "JSON"},
     "otps": {"source": "VARCHAR(20) NOT NULL DEFAULT 'api'"},
     "inbound": {"client_id": "VARCHAR(40)", "handled": "VARCHAR(120)"},

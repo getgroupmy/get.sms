@@ -100,6 +100,13 @@ object GatewayRuntime {
                         result.success(null)
                     }
                     "appBuild" -> result.success(AppUpdater.versionCode(app))
+                    "appCert" -> result.success(
+                        try {
+                            AppUpdater.ownCerts(app).firstOrNull()
+                        } catch (_: Exception) {
+                            null
+                        },
+                    )
                     "canInstallUpdates" -> result.success(AppUpdater.canInstall(app))
                     "openInstallSettings" -> {
                         try {

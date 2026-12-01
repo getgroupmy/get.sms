@@ -73,13 +73,18 @@ def _install(tmp: Path, source: str, by: str | None, extra: dict | None = None) 
         raise ApkError(f"cannot read the app's version: {exc}") from exc
     if man.get("package") != PACKAGE:
         raise ApkError(f"this is {man.get('package') or 'an unknown app'}, not the get.sms Gateway ({PACKAGE})")
+    try:  # the signing key: phones signed with another key cannot install it (needs_reinstall)
+        man["cert_sha256"] = apkinfo.cert_sha256(tmp)
+    except (apkinfo.ApkInfoError, OSError, ValueError, IndexError):
+        man["cert_sha256"] = None
     h = hashlib.sha256()
     with tmp.open("rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     meta = {"sha256": h.hexdigest(), "source": source, "by": by,
             "uploaded_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "version_code": man["version_code"], "version_name": man.get("version_name"), **(extra or {})}
+            "version_code": man["version_code"], "version_name": man.get("version_name"),
+            "cert_sha256": man["cert_sha256"], **(extra or {})}
     os.replace(tmp, path())  # atomic: a phone downloading meanwhile gets the old or the new file whole
     (_dir() / "apk.json").write_text(json.dumps(meta))
     return info() or {}

@@ -19,6 +19,8 @@ abstract class GatewayBackend {
     String? simNumber,
     String? appVersion,
     int? appBuild,
+    String? appCert,
+    int? updateRefused,
   });
 
   /// The next jobs routed to this gateway, marked as sending.
@@ -78,12 +80,16 @@ class HttpGatewayBackend implements GatewayBackend {
     String? simNumber,
     String? appVersion,
     int? appBuild,
+    String? appCert,
+    int? updateRefused,
   }) async {
     final row = await _post('heartbeat', {
       'label': label,
       'sim_number': simNumber,
       'app_version': appVersion,
       'app_build': appBuild,
+      'app_cert': ?appCert,
+      'update_refused': ?updateRefused,
     });
     final hb = GatewayHeartbeat.fromRow(row);
     if (hb.device.isEmpty) throw GatewayHttpException(500, 'NOT_A_GATEWAY');
