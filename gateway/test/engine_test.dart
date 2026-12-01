@@ -387,6 +387,47 @@ void main() {
       expect(engine.log.entries.first.kind, GatewayLogKind.error);
     });
 
+    test('signed with another key: not retried, the server is told, the button goes', () async {
+      engine.dispose();
+      engine = GatewayEngine(
+        backend: server,
+        platform: phone,
+        config: () => const GatewayConfig(deviceId: 'install-1'),
+        appBuild: 3,
+        appCert: 'a' * 64,
+        schedule: false,
+        now: () => now,
+      );
+      server.update = offer(5, 'auto');
+      phone.installAnswer = (UpdateOutcome.signatureMismatch, 'signed with another key');
+      await engine.start();
+      await pumpEventQueue();
+      expect(phone.installs, hasLength(1));
+      expect(engine.refusedCode, 5);
+      expect(engine.updateStatus, contains('Uninstall this app'));
+      expect(server.appCerts.first, 'a' * 64);
+      now = now.add(const Duration(hours: 2));
+      await engine.tick();
+      await pumpEventQueue();
+      expect(phone.installs, hasLength(1), reason: 'never tried again');
+      expect(server.refusals.last, 5, reason: 'the heartbeat tells the server');
+      expect(await engine.installUpdate(), UpdateOutcome.signatureMismatch);
+      expect(phone.installs, hasLength(1));
+    });
+
+    test("Android's own late refusal (as on a phone with an older app) counts too", () async {
+      engine.dispose();
+      engine = withBuild(3);
+      server.update = offer(5, 'manual');
+      await engine.start();
+      await engine.installUpdate();
+      phone.updateFailed!(
+        'INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package my.getgroup.getsms_gateway signatures do not match newer version; ignoring!',
+      );
+      expect(engine.refusedCode, 5);
+      expect(isSignatureRefusal('Some other failure'), isFalse);
+    });
+
     test('a bad offer is ignored', () {
       expect(AppUpdate.fromMap({'version_code': 5, 'url': 'https://x/app.apk', 'sha256': 'short'}), isNull);
       expect(AppUpdate.fromMap({'version_code': 5, 'url': 'ftp://x/a', 'sha256': sha}), isNull);

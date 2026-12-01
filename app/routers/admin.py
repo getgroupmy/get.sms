@@ -66,7 +66,8 @@ def _device_out(d: Device) -> dict:
             "paired_by": d.paired_by, "label_from_console": d.label_from_console,
             "created_at": iso(d.created_at), "sent": d.sent_count,
             "failed": d.failed_count, "received": d.received_count, "app_build": d.app_build,
-            "update_available": service.app_update_for(d) is not None, "update_requested": d.update_requested}
+            "update_available": service.app_update_for(d) is not None, "update_requested": d.update_requested,
+            "update_state": service.update_state(d), "app_cert": d.app_cert}
 
 
 @router.get("/devices")
@@ -115,6 +116,9 @@ def request_app_update(device_id: str, db: Session = Depends(get_db), ctx: Ctx =
     d = db.get(Device, device_id)
     if d is None:
         raise HTTPException(404, "phone not found")
+    if service.update_state(d) == "needs_reinstall":
+        raise HTTPException(409, "this phone's app is signed with another key, so Android will not update it: "
+                                 "uninstall the app on the phone, install it from /app and pair it again")
     if service.app_update_for(d) is None:
         raise HTTPException(409, "this phone already has the app on the download page (or there is none)")
     d.update_requested = True

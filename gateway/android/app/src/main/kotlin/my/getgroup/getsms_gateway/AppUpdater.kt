@@ -7,7 +7,9 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -44,6 +46,32 @@ object AppUpdater {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
     }
 
+    /** SHA-256 (lower-case hex) of each certificate that signs [info]; empty when Android does not say. */
+    @Suppress("DEPRECATION")
+    private fun certs(info: PackageInfo?): Set<String> {
+        if (info == null) return emptySet()
+        val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val si = info.signingInfo ?: return emptySet()
+            if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+        } else {
+            info.signatures
+        } ?: return emptySet()
+        val md = MessageDigest.getInstance("SHA-256")
+        return sigs.map { s -> md.digest(s.toByteArray()).joinToString("") { "%02x".format(it) } }.toSet()
+    }
+
+    @Suppress("DEPRECATION")
+    private val sigFlags: Int
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+
+    /** This app's signing certificates (the server compares them with the APK on /app). */
+    fun ownCerts(context: Context): Set<String> =
+        certs(context.packageManager.getPackageInfo(context.packageName, sigFlags))
+
     /** Whether "Install unknown apps" is allowed for this app. */
     fun canInstall(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
@@ -67,8 +95,14 @@ object AppUpdater {
         Thread {
             val result = try {
                 val apk = download(app, url, sha256.lowercase())
-                commit(app, apk)
-                "installing" to null
+                val mismatch = signatureMismatch(app, apk)
+                if (mismatch != null) {
+                    apk.delete()
+                    "signature_mismatch" to mismatch
+                } else {
+                    commit(app, apk)
+                    "installing" to null
+                }
             } catch (e: Exception) {
                 "failed" to (e.message ?: e.javaClass.simpleName)
             }
@@ -121,6 +155,20 @@ object AppUpdater {
             throw IllegalStateException("the download does not match the server's checksum; not installed")
         }
         return out
+    }
+
+    /**
+     * Why Android would refuse [apk] as an update of this app (another app, or signed with
+     * another key), or null when it would install. Unknown (Android cannot read the file's
+     * certificates): null, and Android's own check decides.
+     */
+    private fun signatureMismatch(context: Context, apk: File): String? {
+        val info = context.packageManager.getPackageArchiveInfo(apk.path, sigFlags) ?: return null
+        if (info.packageName != context.packageName) return "the download is another app (${info.packageName})"
+        val theirs = certs(info)
+        val ours = ownCerts(context)
+        if (theirs.isEmpty() || ours.isEmpty() || theirs.any { it in ours }) return null
+        return "signed with another key (${theirs.first().take(12)}… instead of ${ours.first().take(12)}…)"
     }
 
     @SuppressLint("RequestInstallPackagesPolicy")

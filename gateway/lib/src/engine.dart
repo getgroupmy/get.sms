@@ -44,6 +44,7 @@ class GatewayEngine extends ChangeNotifier {
     required this.config,
     this.appVersion,
     this.appBuild,
+    this.appCert,
     this.pollEvery = const Duration(seconds: 5),
     this.pollQuietMax = defaultPollQuietMax,
     this.heartbeatEvery = const Duration(minutes: 1),
@@ -51,8 +52,12 @@ class GatewayEngine extends ChangeNotifier {
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now {
     platform.onUpdateFailed((error) {
-      _updateStatus = 'Update failed: $error';
-      log.add(GatewayLogEntry(_now(), GatewayLogKind.error, _updateStatus!));
+      if (isSignatureRefusal(error) && _lastUpdateCode != null) {
+        _refuse(_lastUpdateCode!);
+      } else {
+        _updateStatus = 'Update failed: $error';
+        log.add(GatewayLogEntry(_now(), GatewayLogKind.error, _updateStatus!));
+      }
       notifyListeners();
     });
   }
@@ -65,6 +70,13 @@ class GatewayEngine extends ChangeNotifier {
   /// This app's versionCode, sent with each heartbeat, so the server offers
   /// only a newer app (in-app updates).
   final int? appBuild;
+
+  /// SHA-256 of this app's signing certificate: the server offers only updates signed with it.
+  final String? appCert;
+
+  /// A build found signed with another key: never tried again, and told to the server.
+  int? _refusedCode;
+  int? get refusedCode => _refusedCode;
 
   /// A newer app the server offers, until it is installed.
   AppUpdate? _update;
@@ -215,6 +227,8 @@ class GatewayEngine extends ChangeNotifier {
           simNumber: c.simNumber,
           appVersion: appVersion,
           appBuild: appBuild,
+          appCert: appCert,
+          updateRefused: _refusedCode,
         );
         _device = hb.device;
         _lastHeartbeat = now;
@@ -230,6 +244,7 @@ class GatewayEngine extends ChangeNotifier {
       // Nothing in hand now: every SMS of this round is sent and reported.
       final u = _update;
       if (u != null &&
+          u.versionCode != _refusedCode &&
           _unreported.isEmpty &&
           _inbound.isEmpty &&
           shouldAutoInstall(
@@ -297,6 +312,14 @@ class GatewayEngine extends ChangeNotifier {
     await _safe(() => platform.startService(_serviceText()));
   }
 
+  /// [code] is signed with another key: stop trying it, and tell the server at once.
+  void _refuse(int code) {
+    _refusedCode = code;
+    _updateStatus = reinstallAdvice;
+    _lastHeartbeat = null; // the next round's heartbeat carries update_refused
+    log.add(GatewayLogEntry(_now(), GatewayLogKind.error, 'Build $code is signed with another key: not installed.'));
+  }
+
   void _setUpdate(AppUpdate? u) {
     final offer = u != null && (appBuild == null || u.versionCode > appBuild!) ? u : null;
     if (offer?.versionCode == _update?.versionCode && offer?.install == _update?.install) return;
@@ -311,6 +334,11 @@ class GatewayEngine extends ChangeNotifier {
   Future<UpdateOutcome?> installUpdate() async {
     final u = _update;
     if (u == null || _updating) return null;
+    if (u.versionCode == _refusedCode) {
+      _updateStatus = reinstallAdvice;
+      notifyListeners();
+      return UpdateOutcome.signatureMismatch;
+    }
     _updating = true;
     _lastUpdateTry = _now();
     _lastUpdateCode = u.versionCode;
@@ -323,11 +351,15 @@ class GatewayEngine extends ChangeNotifier {
         UpdateOutcome.installing => 'Installing ${u.label}… If Android asks, tap Update.',
         UpdateOutcome.needsPermission => 'Allow this app to install updates (Install unknown apps), then try again.',
         UpdateOutcome.failed => 'Update failed: ${error ?? 'unknown error'}',
+        UpdateOutcome.signatureMismatch => reinstallAdvice,
       };
+      if (outcome == UpdateOutcome.signatureMismatch) _refuse(u.versionCode);
       log.add(
         GatewayLogEntry(
           _now(),
-          outcome == UpdateOutcome.failed ? GatewayLogKind.error : GatewayLogKind.info,
+          outcome == UpdateOutcome.failed || outcome == UpdateOutcome.signatureMismatch
+              ? GatewayLogKind.error
+              : GatewayLogKind.info,
           _updateStatus!,
         ),
       );

@@ -245,7 +245,21 @@ enum UpdateOutcome {
 
   /// Not installed (download failed, checksum wrong, refused); see the error.
   failed,
+
+  /// Signed with another key than this app: Android will never install it over
+  /// this app. Not tried again; the app must be reinstalled from the download page once.
+  signatureMismatch,
 }
+
+/// Whether Android's own answer to an install means "signed with another key". Pure.
+bool isSignatureRefusal(String error) =>
+    error.contains('UPDATE_INCOMPATIBLE') || error.toLowerCase().contains('signatures do not match');
+
+/// What the app says when an update is signed with another key. Pure.
+const reinstallAdvice =
+    'This update is signed with another key, so Android will not install it over this app. '
+    'Uninstall this app, install it again from the download page (/app) and pair it again, once; '
+    'after that, updates install by themselves.';
 
 /// Whether an offer should be installed now, by itself. Pure.
 ///

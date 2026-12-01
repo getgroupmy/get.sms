@@ -32,6 +32,9 @@ class Heartbeat(BaseModel):
     sim_number: str | None = Field(None, max_length=32)
     app_version: str | None = Field(None, max_length=40)
     app_build: int | None = Field(None, ge=0, le=2_100_000_000, description="The app's versionCode")
+    app_cert: str | None = Field(None, pattern=r"^[0-9a-fA-F]{64}$", description="SHA-256 of its signing certificate")
+    update_refused: int | None = Field(None, ge=1, le=2_100_000_000,
+                                       description="A build it downloaded but found signed with another key")
 
 
 class Claim(BaseModel):
@@ -58,7 +61,8 @@ def pair(body: Pair, db: Session = Depends(get_db)):
 
 @router.post("/heartbeat")
 def heartbeat(body: Heartbeat, db: Session = Depends(get_db), d: Device = Depends(require_device)):
-    return service.heartbeat(db, d, body.label, body.sim_number, body.app_version, body.app_build)
+    return service.heartbeat(db, d, body.label, body.sim_number, body.app_version, body.app_build,
+                             body.app_cert, body.update_refused)
 
 
 @router.post("/claim")

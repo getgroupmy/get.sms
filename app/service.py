@@ -99,14 +99,27 @@ def pair(db: Session, code: str, install_id: str, label: str | None, sim_number:
     return {"key": key, "device": d.id, "label": d.label}
 
 
-def app_update_for(d: Device) -> dict | None:
-    """The newer Gateway app this phone should install, if any (the APK on /app)."""
+def update_state(d: Device) -> str:
+    """up_to_date, available, requested, or needs_reinstall: the APK on /app is newer but signed with
+    another key than this phone's app, so Android will not install it over it."""
     from . import apk
     a = apk.info()
     if not a or not a.get("version_code") or not a.get("sha256"):
-        return None
+        return "up_to_date"
     if d.app_build is not None and d.app_build >= a["version_code"]:
+        return "up_to_date"
+    if (a.get("cert_sha256") and d.app_cert and a["cert_sha256"] != d.app_cert) or \
+            d.update_refused_code == a["version_code"]:
+        return "needs_reinstall"
+    return "requested" if d.update_requested else "available"
+
+
+def app_update_for(d: Device) -> dict | None:
+    """The newer Gateway app this phone should install, if any (the APK on /app)."""
+    from . import apk
+    if update_state(d) not in ("available", "requested"):
         return None
+    a = apk.info() or {}
     s = get_settings()
     return {"version_code": a["version_code"], "version_name": a.get("version_name"),
             "url": f"{s.public_url.rstrip('/')}/app/{apk.FILENAME}", "sha256": a["sha256"], "size": a.get("size"),
@@ -114,8 +127,14 @@ def app_update_for(d: Device) -> dict | None:
 
 
 def heartbeat(db: Session, d: Device, label: str | None, sim_number: str | None, app_version: str | None,
-              app_build: int | None = None) -> dict:
+              app_build: int | None = None, app_cert: str | None = None,
+              update_refused: int | None = None) -> dict:
     d.last_seen_at = utcnow()
+    if app_cert and len(app_cert) == 64:
+        d.app_cert = app_cert.lower()
+    if update_refused and update_refused != d.update_refused_code:
+        d.update_refused_code = update_refused
+        audit(db, "system", "device.update_refused", d.id, f"build {update_refused}: signed with another key")
     if app_build is not None and app_build > 0:
         if d.app_build is not None and app_build > d.app_build:
             audit(db, "system", "device.app_updated", d.id, f"build {d.app_build} -> {app_build}")
@@ -128,7 +147,7 @@ def heartbeat(db: Session, d: Device, label: str | None, sim_number: str | None,
     if app_version:
         d.app_version = app_version.strip()[:40]
     update = app_update_for(d)
-    if update is None:
+    if update is None and update_state(d) != "needs_reinstall":
         d.update_requested = False  # up to date: a console request is done
     return {"id": d.id, "label": d.label, "enabled": d.enabled, "poll_max_seconds": get_settings().poll_max_seconds,
             "update": update}

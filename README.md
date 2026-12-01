@@ -212,6 +212,14 @@ Phones update the Gateway app themselves, from the APK on `/app`:
 5. The app restarts as the new version and the gateway comes back on by itself. Pairing, SIM and
    settings stay. The console shows each phone's version, and the audit trail records each update.
 
+**Signing keys are checked first.** get.sms reads the signing certificate of the APK on `/app`, and
+each phone reports its app's certificate in its check-ins. An update signed with another key is not
+offered, because Android would refuse it ("signatures do not match"). The console shows that phone as
+**needs reinstall**. The app checks again after downloading, before installing. If the key differs,
+or Android refuses for that reason, it stops trying that build and tells get.sms. A phone marked
+needs reinstall must uninstall the app, install it from `/app` and pair again, once. The cure for
+good is the release signing key below.
+
 CI numbers every build with its run number, so each one is newer than the last. get.sms reads
 the version from the APK's manifest (uploads included), and refuses an APK that isn't the Gateway
 app (`my.getgroup.getsms_gateway`).
