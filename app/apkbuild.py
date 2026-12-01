@@ -104,6 +104,11 @@ def status(fetch: bool = True) -> dict:
     if not built:
         return out | {"needs_build": None, "reason": "uploaded by hand: which code it was built from is unknown",
                       "changes": _app_commits(None, ref)}
+    if built == latest_tree and a.get("signing") != "release":
+        return out | {"needs_build": True, "changes": [],
+                      "reason": "built from the latest code, but signed with a temporary key: phones cannot "
+                                "update it in place. Set the release key (scripts/setup_signing_key.sh) "
+                                "and build again"}
     if built == latest_tree:
         return out | {"needs_build": False, "reason": "built from the latest app code", "changes": []}
     return out | {"needs_build": True, "reason": "the app code changed since this APK was built",
@@ -160,7 +165,8 @@ def _matching_run(c: httpx.Client, branch: str, tree: str) -> dict | None:
     return None
 
 
-def _download_apk(c: httpx.Client, run: dict) -> Path:
+def _download_apk(c: httpx.Client, run: dict) -> tuple[Path, str]:
+    """The run's APK in a temp file, and how CI signed it: release, debug or unknown (older runs)."""
     s = get_settings()
     arts = _gh(c, "GET", f"/repos/{s.github_repo}/actions/runs/{run['id']}/artifacts").json().get("artifacts", [])
     art = next((a for a in arts if a.get("name") == ARTIFACT and not a.get("expired")), None)
@@ -172,12 +178,14 @@ def _download_apk(c: httpx.Client, run: dict) -> Path:
             name = next((n for n in z.namelist() if n.endswith(".apk")), None)
             if name is None:
                 raise BuildError("the artifact holds no .apk")
+            sig = next((n for n in z.namelist() if n.endswith("signing.txt")), None)
+            signing = z.read(sig).decode(errors="replace").strip() if sig else "unknown"
             fd, tmp = tempfile.mkstemp(dir=apk._dir(), suffix=".part")
             with open(fd, "wb") as fh:
                 fh.write(z.read(name))
     except zipfile.BadZipFile as exc:
         raise BuildError("the artifact download is not a zip") from exc
-    return Path(tmp)
+    return Path(tmp), signing if signing in ("release", "debug") else "unknown"
 
 
 # --- the build ----------------------------------------------------------------------------------------
@@ -214,11 +222,17 @@ def run_build(by: str | None, client: httpx.Client | None = None) -> dict:
         raise BuildError(f"no {APP_DIR}/ folder in {ref}")
     s = get_settings()
     c = client or _client()
+    tmp: Path | None = None
+    signing = "unknown"
     run = _matching_run(c, branch, tree)
     if run is not None:
         _set_state(state="downloading", message=f"Using run #{run['run_number']}, which built this code already",
                    run_url=run.get("html_url"))
-    else:
+        tmp, signing = _download_apk(c, run)
+        if signing != "release":  # built before the release key existed: build it again, signed if it can be
+            tmp.unlink(missing_ok=True)
+            tmp, run = None, None
+    if run is None:
         started = time.time()
         _gh(c, "POST", f"/repos/{s.github_repo}/actions/workflows/{s.apk_workflow}/dispatches", json={"ref": branch})
         _set_state(state="queued", message="GitHub Actions is starting the build…")
@@ -241,11 +255,13 @@ def run_build(by: str | None, client: httpx.Client | None = None) -> dict:
             break
         _set_state(state="downloading", message=f"Downloading the APK from run #{run['run_number']}…",
                    run_url=run.get("html_url"))
-    tmp = _download_apk(c, run)
+        tmp, signing = _download_apk(c, run)
+    assert tmp is not None
     try:
         new = apk._install(tmp, f"GitHub Actions run #{run['run_number']}", by,
                            {"commit": run["head_sha"][:7], "gateway_tree": _tree(run["head_sha"]) or tree,
-                            "run_url": run.get("html_url"), "run_number": run.get("run_number")})
+                            "run_url": run.get("html_url"), "run_number": run.get("run_number"),
+                            "signing": signing})
     finally:
         tmp.unlink(missing_ok=True)
     changes = _app_commits(before.get("commit"), run["head_sha"])

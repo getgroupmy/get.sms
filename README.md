@@ -195,10 +195,37 @@ This needs `SMS_GITHUB_TOKEN` in `.env`: a fine-grained GitHub token for `getgro
 **Actions: read and write**. GitHub requires a token to download build files even from a public
 repository. Restart get.sms after adding it.
 
-Until the repository has a release signing key (`ANDROID_KEYSTORE_BASE64` and the other
-`ANDROID_KEY*` secrets), each CI build is signed with a different throwaway key. Android then
-refuses to install a new build over the old one, so uninstall the app first and pair the phone
-again. Set the signing key once to avoid that.
+### The app's release signing key
+
+Android installs an update only if it is signed with the same key as the installed app. Without a
+release key, each CI build gets a throwaway key, so phones have to uninstall and pair again. Set it
+up once, on your own computer (the private key goes straight from there to GitHub's encrypted
+secrets):
+
+```bash
+brew install gh && gh auth login
+```
+
+```bash
+~/get.sms/scripts/setup_signing_key.sh
+```
+
+The script:
+- makes a 4096-bit key valid for 30 years;
+- keeps a copy in `~/get.sms-signing` (readable only by you);
+- sets the four `ANDROID_KEY*` Actions secrets;
+- prints the certificate's SHA-256.
+
+It refuses to replace an existing key unless given `--replace`.
+
+**Back up `~/get.sms-signing`** (password manager or encrypted backup). If the key is lost, the
+next key forces every phone to uninstall and pair again.
+
+From then on, every CI build is release-signed, and on `main` it is published as the
+`gateway-latest` release. Each build marks itself `release` or `debug` (`signing.txt` in the
+artifact). **Build new APK** reuses only release-signed builds, and asks for a new build while the
+APK on `/app` has a temporary key. Phones with an older build uninstall it once, install from
+`/app` and pair again; after that, updates install over it.
 
 1. Open `https://sms.getcdn.link/app` on an Android 8+ phone with a SIM (or scan its QR), tap
    **Download the app** and install it (allow "install unknown apps" for the browser once).
