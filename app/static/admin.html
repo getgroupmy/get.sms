@@ -1,0 +1,580 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>get.sms console</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --ink:#16202c; --mute:#667085; --line:#e3e6eb; --brand:#1769aa;
+          --ok:#12805c; --bad:#c0362c; --warn:#b26a00; --info:#3b5bdb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#10151b; --card:#19212b; --ink:#e8edf3; --mute:#93a0b1; --line:#2a3542; --brand:#5aa9e6;
+            --ok:#3ecf9a; --bad:#ff7b72; --warn:#f0b34a; --info:#8da2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  header { display:flex; gap:12px; align-items:center; padding:10px 16px; background:var(--card); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0 8px 0 0; }
+  header h1 span { color:var(--brand); }
+  nav { display:flex; gap:2px; flex-wrap:wrap; }
+  nav button { background:none; border:0; color:var(--mute); padding:8px 11px; border-radius:8px; font:inherit; cursor:pointer; }
+  nav button.on { background:var(--bg); color:var(--ink); font-weight:600; }
+  #whoami { margin-left:auto; color:var(--mute); font-size:13px; }
+  main { max-width:1180px; margin:0 auto; padding:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  h2 { font-size:15px; margin:0 0 12px; }
+  .scroll { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--mute); font-weight:600; white-space:nowrap; }
+  .pill { display:inline-block; padding:1px 9px; border-radius:99px; font-size:12px; font-weight:600; border:1px solid currentColor; white-space:nowrap; }
+  .sent,.online,.on { color:var(--ok); } .failed,.offline { color:var(--bad); } .sending,.queued { color:var(--info); }
+  .expired,.cancelled,.paused { color:var(--mute); }
+  input, select, textarea { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); width:100%; }
+  textarea { min-height:90px; }
+  label { display:block; font-size:12px; color:var(--mute); margin:10px 0 4px; }
+  label.check { display:flex; gap:8px; align-items:center; font-size:14px; color:var(--ink); }
+  label.check input { width:auto; }
+  button.btn { font:inherit; font-weight:600; padding:7px 13px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button.btn:disabled { opacity:.5; cursor:default; }
+  button.primary { background:var(--brand); border-color:var(--brand); color:#fff; }
+  button.danger { color:var(--bad); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; }
+  .stats { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 16px; min-width:120px; }
+  .stat b { display:block; font-size:22px; }
+  .mute { color:var(--mute); font-size:13px; }
+  .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .bar > input, .bar > select { width:auto; flex:1 1 160px; }
+  .mono { font-family:ui-monospace,monospace; word-break:break-all; }
+  .nowrap { white-space:nowrap; }
+  .acts { white-space:nowrap; } .acts .btn + .btn { margin-left:6px; }
+  .hide { display:none !important; }
+  .secret { background:var(--bg); border:1px dashed var(--warn); border-radius:8px; padding:12px; margin:12px 0; }
+  .code { font:700 34px/1.2 ui-monospace,monospace; letter-spacing:.12em; }
+  .body { max-width:340px; white-space:pre-wrap; word-break:break-word; font-size:13px; }
+  .err { color:var(--bad); margin-top:8px; min-height:1em; }
+  dialog { border:1px solid var(--line); border-radius:12px; background:var(--card); color:var(--ink); max-width:560px; width:calc(100% - 32px); }
+  dialog::backdrop { background:rgba(0,0,0,.4); }
+  #login { max-width:380px; margin:8vh auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>get<span>.sms</span></h1>
+  <nav id="nav" class="hide">
+    <button data-tab="overview" class="on">Overview</button>
+    <button data-tab="phones">Phones</button>
+    <button data-tab="apps">Apps</button>
+    <button data-tab="messages">Messages</button>
+    <button data-tab="inbox">Inbox</button>
+    <button data-tab="send">Send</button>
+    <button data-tab="users">Users</button>
+    <button data-tab="audit">Audit</button>
+    <button data-tab="account">Account</button>
+  </nav>
+  <span id="whoami"></span>
+  <button class="btn hide" id="signOutTop">Sign out</button>
+</header>
+
+<main>
+  <section id="login" class="card hide">
+    <h2>Sign in</h2>
+    <form id="loginForm">
+      <label for="lu">Username</label><input id="lu" autocomplete="username" required>
+      <label for="lp">Password</label><input id="lp" type="password" autocomplete="current-password" required>
+      <label class="check"><input id="lr" type="checkbox"> Keep me signed in for 30 days</label>
+      <div class="bar" style="margin-top:12px"><button class="btn primary">Sign in</button></div>
+    </form>
+    <details style="margin-top:16px">
+      <summary class="mute">Use the admin token instead</summary>
+      <form id="tokenForm">
+        <label for="tk">SMS_ADMIN_TOKEN</label><input id="tk" type="password" autocomplete="off">
+        <div class="bar" style="margin-top:12px"><button class="btn">Continue</button></div>
+        <p class="mute">The token is kept in this tab only. Use it to create the first console user under Users.</p>
+      </form>
+    </details>
+    <div id="loginErr" class="err"></div>
+  </section>
+
+  <section id="tab-overview" class="tab hide">
+    <div class="stats" id="stats"></div>
+    <div class="card"><h2>Phones</h2><div class="scroll"><table id="ovPhones"></table></div></div>
+    <div class="card">
+      <h2>Link an app</h2>
+      <p class="mute">Create an app under <b>Apps</b> to get its API key, then send with
+        <span class="mono">POST <span class="base"></span>/v1/messages</span>. Full guide: <a href="/guide" target="_blank">/guide</a> · API reference: <a href="/docs" target="_blank">/docs</a></p>
+    </div>
+  </section>
+
+  <section id="tab-phones" class="tab hide">
+    <div class="card">
+      <h2>Pair a gateway phone</h2>
+      <p class="mute">Install the get.sms Gateway app on an Android phone with a SIM, then type this code into it.
+        The phone keeps a key of its own; no sign-in is needed after that.</p>
+      <div class="bar"><input id="pairLabel" placeholder="Name for this phone (e.g. Maxis office)" maxlength="80">
+        <button class="btn primary" id="pairBtn">Get a pairing code</button></div>
+      <div id="pairOut" class="secret hide"></div>
+    </div>
+    <div class="card"><h2>Phones</h2><div class="scroll"><table id="phones"></table></div></div>
+  </section>
+
+  <section id="tab-apps" class="tab hide">
+    <div class="card" id="newAppCard">
+      <h2>Link a new app</h2>
+      <div class="grid">
+        <div><label>Name</label><input id="anName" placeholder="get.ride" maxlength="120"></div>
+        <div><label>Webhook URL (optional)</label><input id="anHook" placeholder="https://app.example.com/hooks/sms"></div>
+        <div><label>Name in OTP texts (optional)</label><input id="anSender" placeholder="GET.ride" maxlength="40"></div>
+        <div><label>Daily limit (optional)</label><input id="anLimit" type="number" min="1" placeholder="no limit"></div>
+      </div>
+      <label>Phones that carry its SMS (none ticked: any phone)</label><div id="anDevices" class="bar"></div>
+      <label class="check"><input id="anInbound" type="checkbox"> Hand it the SMS these phones receive</label>
+      <div class="bar" style="margin-top:12px"><button class="btn primary" id="anCreate">Create app</button></div>
+      <div id="anErr" class="err"></div>
+    </div>
+    <div id="secretOut" class="secret hide"></div>
+    <div class="card"><h2>Apps</h2><div class="scroll"><table id="apps"></table></div></div>
+  </section>
+
+  <section id="tab-messages" class="tab hide">
+    <div class="card">
+      <div class="bar">
+        <input id="mq" placeholder="Number, your ref or message id">
+        <select id="mstatus"><option value="">Any status</option><option>queued</option><option>sending</option>
+          <option>sent</option><option>failed</option><option>expired</option><option>cancelled</option></select>
+        <select id="mapp"><option value="">Any app</option></select>
+        <button class="btn" id="mgo">Search</button>
+      </div>
+    </div>
+    <div class="card"><div class="mute" id="mtotal"></div><div class="scroll"><table id="messages"></table></div>
+      <div class="bar" style="margin-top:10px"><button class="btn" id="mmore">Older</button></div></div>
+  </section>
+
+  <section id="tab-inbox" class="tab hide">
+    <div class="card"><h2>Received SMS</h2><div class="scroll"><table id="inbox"></table></div></div>
+  </section>
+
+  <section id="tab-send" class="tab hide">
+    <div class="card">
+      <h2>Send an SMS</h2>
+      <div class="grid">
+        <div><label>To</label><input id="sTo" placeholder="+60123456789 or 012-345 6789"></div>
+        <div><label>From phone</label><select id="sDev"><option value="">Any online phone</option></select></div>
+        <div><label>As app (its phones and limit)</label><select id="sApp"><option value="">Console</option></select></div>
+      </div>
+      <label>Text <span id="sCount" class="mute"></span></label><textarea id="sBody" maxlength="1600"></textarea>
+      <div class="bar" style="margin-top:12px"><button class="btn primary" id="sGo">Queue it</button></div>
+      <div id="sOut" class="mute"></div><div id="sErr" class="err"></div>
+    </div>
+  </section>
+
+  <section id="tab-users" class="tab hide">
+    <div class="card">
+      <h2>New console user</h2>
+      <div class="grid">
+        <div><label>Username</label><input id="uName" maxlength="60"></div>
+        <div><label>Password (10+ characters)</label><input id="uPass" type="password" autocomplete="new-password"></div>
+        <div><label>Role</label><select id="uRole"></select></div>
+      </div>
+      <div class="bar" style="margin-top:12px"><button class="btn primary" id="uGo">Create user</button></div>
+      <div id="uErr" class="err"></div>
+    </div>
+    <div class="card"><h2>Users</h2><div class="scroll"><table id="users"></table></div></div>
+    <div class="card"><h2>Roles</h2><div class="scroll"><table id="roles"></table></div></div>
+  </section>
+
+  <section id="tab-audit" class="tab hide">
+    <div class="card"><h2>Audit trail</h2><div id="chain" class="mute"></div><div class="scroll"><table id="audit"></table></div></div>
+  </section>
+
+  <section id="tab-account" class="tab hide">
+    <div class="card" style="max-width:480px">
+      <h2>Change your password</h2>
+      <label>Current password</label><input id="pwCur" type="password" autocomplete="current-password">
+      <label>New password (10+ characters)</label><input id="pwNew" type="password" autocomplete="new-password">
+      <div class="bar" style="margin-top:12px"><button class="btn primary" id="pwGo">Change</button></div>
+      <div id="pwOut" class="err"></div>
+    </div>
+  </section>
+</main>
+
+<dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const h = (tag, attrs = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === false || v == null) continue;
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) e.append(k instanceof Node ? k : document.createTextNode(k ?? ""));
+  return e;
+};
+let token = sessionStorage.getItem("getsms_admin") || "";
+async function api(path, opts = {}) {
+  const headers = { ...(token ? { "X-Admin-Token": token } : {}), ...(opts.body ? { "Content-Type": "application/json" } : {}) };
+  const r = await fetch("/admin/api" + path, { ...opts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  if (r.status === 401) { await signOut(); throw new Error("Signed out."); }
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { const j = await r.json(); msg = typeof j.detail === "string" ? j.detail : (j.detail || []).map(d => d.msg).join("; ") || JSON.stringify(j); } catch {}
+    throw new Error(msg);
+  }
+  return r.status === 204 ? null : r.json();
+}
+const pill = (s, cls) => h("span", { class: "pill " + (cls || s) }, s);
+const when = t => t ? new Date(t).toLocaleString() : "";
+const ago = t => {
+  if (!t) return "never";
+  const s = Math.round((Date.now() - new Date(t)) / 1000);
+  return s < 60 ? s + " s ago" : s < 3600 ? Math.round(s / 60) + " min ago" : s < 86400 ? Math.round(s / 3600) + " h ago" : when(t);
+};
+const tbl = (el, head, rows, empty) => {
+  el.replaceChildren(h("thead", {}, h("tr", {}, head.map(x => h("th", {}, x)))),
+    h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: head.length, class: "mute" }, empty || "Nothing yet."))));
+};
+const showErr = (el, e) => { el.textContent = e ? e.message || String(e) : ""; };
+function ask(title, text, okLabel = "OK", danger = false) {
+  return new Promise(resolve => {
+    const f = $("dlgForm");
+    f.replaceChildren(h("h2", {}, title), h("p", {}, text),
+      h("div", { class: "bar" }, h("button", { class: "btn " + (danger ? "danger" : "primary"), value: "ok" }, okLabel),
+        h("button", { class: "btn", value: "cancel" }, "Cancel")));
+    $("dlg").onclose = () => resolve($("dlg").returnValue === "ok");
+    $("dlg").showModal();
+  });
+}
+function notice(title, ...body) {
+  const f = $("dlgForm");
+  f.replaceChildren(h("h2", {}, title), ...body, h("div", { class: "bar" }, h("button", { class: "btn primary", value: "ok" }, "OK")));
+  $("dlg").onclose = null;
+  $("dlg").showModal();
+}
+
+let me = { permissions: [] };
+const may = p => me.permissions.includes(p);
+const TAB_PERM = { overview: "overview.view", phones: "devices.view", apps: "clients.view", messages: "messages.view",
+                   inbox: "inbox.view", send: "messages.send", users: "admins.manage", audit: "audit.view" };
+let tab = "overview", devicesCache = [], appsCache = [];
+
+async function loadMe() {
+  const r = await fetch("/admin/session/me", { headers: token ? { "X-Admin-Token": token } : {} });
+  me = await r.json();
+  return !!me.role;
+}
+async function signOut() {
+  token = ""; sessionStorage.removeItem("getsms_admin");
+  await fetch("/admin/session/logout", { method: "POST" }).catch(() => {});
+  me = { permissions: [] }; tab = "overview"; show(false);
+}
+function show(signedIn) {
+  $("login").classList.toggle("hide", signedIn);
+  $("nav").classList.toggle("hide", !signedIn);
+  $("whoami").textContent = signedIn ? `${me.username === "token" ? "admin token" : me.username} · ${me.role}` : "";
+  $("signOutTop").classList.toggle("hide", !signedIn);
+  if (!signedIn) { document.querySelectorAll(".tab").forEach(t => t.classList.add("hide")); return; }
+  document.querySelectorAll("#nav button").forEach(b => {
+    const p = TAB_PERM[b.dataset.tab];
+    b.classList.toggle("hide", (!!p && !may(p)) || (b.dataset.tab === "account" && me.username === "token"));
+  });
+  if (TAB_PERM[tab] && !may(TAB_PERM[tab])) tab = "account";
+  go(tab);
+}
+function go(t) {
+  tab = t;
+  document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
+  document.querySelectorAll(".tab").forEach(s => s.classList.toggle("hide", s.id !== "tab-" + t));
+  ({ overview: loadOverview, phones: loadPhones, apps: loadApps, messages: () => loadMessages(true), inbox: loadInbox,
+     send: loadSend, users: loadUsers, audit: loadAudit })[t]?.().catch(e => notice("Could not load", h("p", {}, e.message)));
+}
+$("nav").addEventListener("click", e => { if (e.target.dataset.tab) go(e.target.dataset.tab); });
+
+$("loginForm").addEventListener("submit", async e => {
+  e.preventDefault(); showErr($("loginErr"));
+  const r = await fetch("/admin/session/login", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: $("lu").value, password: $("lp").value, remember: $("lr").checked }) });
+  if (!r.ok) { showErr($("loginErr"), new Error((await r.json().catch(() => ({}))).detail || "Could not sign in.")); return; }
+  $("lp").value = "";
+  if (await loadMe()) show(true);
+});
+$("tokenForm").addEventListener("submit", async e => {
+  e.preventDefault(); showErr($("loginErr"));
+  token = $("tk").value.trim(); $("tk").value = "";
+  if (await loadMe()) { sessionStorage.setItem("getsms_admin", token); show(true); if (!me.admins_exist) go("users"); }
+  else { token = ""; showErr($("loginErr"), new Error("That token is not right.")); }
+});
+$("signOutTop").onclick = signOut;
+
+// --- overview -------------------------------------------------------------------------
+function phoneState(d) { return !d.enabled ? pill("paused") : d.online ? pill("online") : pill("offline"); }
+async function loadOverview() {
+  const o = await api("/overview");
+  document.querySelectorAll(".base").forEach(e => e.textContent = o.public_url || location.origin);
+  const s = (label, v, cls) => h("div", { class: "stat" }, h("b", { class: cls || "" }, String(v)), h("span", { class: "mute" }, label));
+  const d = o.last_24h, q = o.queue;
+  $("stats").replaceChildren(
+    s("phones online", `${o.devices.online} / ${o.devices.total}`, o.devices.online ? "online" : "offline"),
+    s("waiting to send", q.queued, q.queued ? "queued" : ""),
+    s("oldest wait", q.queued ? q.oldest_wait_seconds + " s" : "-"),
+    s("sent (24 h)", d.sent, "sent"), s("failed (24 h)", d.failed, d.failed ? "failed" : ""),
+    s("expired (24 h)", d.expired), s("received (24 h)", d.received));
+  if (may("devices.view")) {
+    devicesCache = (await api("/devices")).devices;
+    tbl($("ovPhones"), ["Phone", "SIM", "State", "Last seen", "Sent", "Failed", "Received"], devicesCache.map(x => h("tr", {},
+      h("td", {}, x.label || x.id), h("td", { class: "nowrap" }, x.sim_number || ""), h("td", {}, phoneState(x)),
+      h("td", { class: "nowrap" }, ago(x.last_seen_at)), h("td", {}, x.sent), h("td", {}, x.failed), h("td", {}, x.received))),
+      "No phone paired yet: open Phones.");
+  }
+}
+
+// --- phones ---------------------------------------------------------------------------
+$("pairBtn").onclick = async () => {
+  try {
+    const r = await api("/devices/pair-code", { method: "POST", body: { label: $("pairLabel").value || null } });
+    const out = $("pairOut");
+    out.classList.remove("hide");
+    out.replaceChildren(h("div", { class: "code" }, r.code),
+      h("p", { class: "mute" }, `Type this into the gateway app before ${new Date(r.expires_at).toLocaleTimeString()}. Server: `,
+        h("span", { class: "mono" }, r.server || location.origin)),
+      h("p", { class: "mute" }, "One live code at a time: a new code replaces this one."));
+    const t = setInterval(async () => {
+      if (tab !== "phones") return clearInterval(t);
+      await loadPhones();
+      if (new Date(r.expires_at) < new Date()) { clearInterval(t); out.classList.add("hide"); }
+    }, 5000);
+  } catch (e) { notice("Could not make a code", h("p", {}, e.message)); }
+};
+async function loadPhones() {
+  devicesCache = (await api("/devices")).devices;
+  const manage = may("devices.manage");
+  tbl($("phones"), ["Phone", "SIM", "State", "Last seen", "App", "Sent / failed / received", ""], devicesCache.map(d => h("tr", {},
+    h("td", {}, h("div", {}, d.label || ""), h("div", { class: "mute mono" }, d.id)),
+    h("td", { class: "nowrap" }, d.sim_number || ""), h("td", {}, phoneState(d)),
+    h("td", { class: "nowrap" }, ago(d.last_seen_at)), h("td", {}, d.app_version || ""),
+    h("td", {}, `${d.sent} / ${d.failed} / ${d.received}`),
+    h("td", { class: "acts" }, manage ? [
+      h("button", { class: "btn", onclick: () => renamePhone(d) }, "Edit"),
+      h("button", { class: "btn", onclick: () => api(`/devices/${d.id}`, { method: "PATCH", body: { enabled: !d.enabled } }).then(loadPhones) }, d.enabled ? "Pause" : "Resume"),
+      h("button", { class: "btn danger", onclick: () => removePhone(d) }, "Remove")] : ""))),
+    "No phone paired yet.");
+}
+function renamePhone(d) {
+  const f = $("dlgForm");
+  const name = h("input", { value: d.label || "", maxlength: 80 }), sim = h("input", { value: d.sim_number || "", maxlength: 32 });
+  f.replaceChildren(h("h2", {}, "Edit phone"), h("label", {}, "Name"), name, h("label", {}, "SIM number"), sim,
+    h("div", { class: "bar", style: "margin-top:12px" }, h("button", { class: "btn primary", value: "ok" }, "Save"), h("button", { class: "btn", value: "cancel" }, "Cancel")));
+  $("dlg").onclose = async () => { if ($("dlg").returnValue === "ok") await api(`/devices/${d.id}`, { method: "PATCH", body: { label: name.value, sim_number: sim.value } }).catch(e => notice("Not saved", h("p", {}, e.message))); loadPhones(); };
+  $("dlg").showModal();
+}
+async function removePhone(d) {
+  if (!await ask("Remove this phone?", `${d.label || d.id} is unpaired at once and stops sending. SMS it was sending go back to the queue. To use it again, pair it with a new code.`, "Remove", true)) return;
+  await api(`/devices/${d.id}`, { method: "DELETE" }).catch(e => notice("Not removed", h("p", {}, e.message)));
+  loadPhones();
+}
+
+// --- apps -------------------------------------------------------------------------------
+const devName = id => (devicesCache.find(d => d.id === id) || {}).label || id;
+function devicePicker(el, selected) {
+  el.replaceChildren(...(devicesCache.length ? devicesCache.map(d => h("label", { class: "check" },
+    h("input", { type: "checkbox", value: d.id, checked: selected.includes(d.id) }), d.label || d.id)) : [h("span", { class: "mute" }, "No phones paired yet.")]));
+}
+const picked = el => [...el.querySelectorAll("input:checked")].map(i => i.value);
+function showSecrets(title, r) {
+  const out = $("secretOut");
+  out.classList.remove("hide");
+  out.replaceChildren(h("b", {}, title),
+    h("p", { class: "mute" }, "Shown once. Keep it in your app's server settings, never in a mobile app or website."),
+    r.api_key ? h("div", {}, h("label", {}, "API key (X-API-Key)"), h("div", { class: "mono" }, r.api_key)) : "",
+    r.webhook_secret ? h("div", {}, h("label", {}, "Webhook signing secret"), h("div", { class: "mono" }, r.webhook_secret)) : "",
+    h("div", { class: "bar", style: "margin-top:10px" }, h("button", { class: "btn", onclick: () => out.classList.add("hide") }, "I have saved it")));
+  out.scrollIntoView({ behavior: "smooth" });
+}
+async function loadApps() {
+  if (may("devices.view")) devicesCache = (await api("/devices")).devices;
+  $("newAppCard").classList.toggle("hide", !may("clients.manage"));
+  devicePicker($("anDevices"), []);
+  appsCache = (await api("/clients")).clients;
+  const manage = may("clients.manage");
+  tbl($("apps"), ["App", "Key", "Phones", "Inbound", "Today", "Webhook", ""], appsCache.map(c => h("tr", {},
+    h("td", {}, h("div", {}, c.name, " ", c.active ? "" : pill("revoked", "failed")), h("div", { class: "mute mono" }, c.id)),
+    h("td", { class: "mono nowrap" }, c.key_prefix + "…"),
+    h("td", {}, c.device_ids.length ? c.device_ids.map(devName).join(", ") : h("span", { class: "mute" }, "any")),
+    h("td", {}, c.receive_inbound ? "yes" : "no"),
+    h("td", { class: "nowrap" }, c.sent_today + (c.daily_limit ? ` / ${c.daily_limit}` : "")),
+    h("td", { class: "mono", style: "max-width:220px" }, c.webhook_url || ""),
+    h("td", { class: "acts" }, manage ? [
+      h("button", { class: "btn", onclick: () => editApp(c) }, "Edit"),
+      h("button", { class: "btn", onclick: () => rotate(c) }, "New key"),
+      h("button", { class: "btn danger", onclick: () => deleteApp(c) }, "Delete")] : ""))),
+    "No app linked yet.");
+}
+$("anCreate").onclick = async () => {
+  showErr($("anErr"));
+  try {
+    const r = await api("/clients", { method: "POST", body: { name: $("anName").value.trim(), webhook_url: $("anHook").value.trim() || null,
+      sender_name: $("anSender").value.trim() || null, daily_limit: +$("anLimit").value || null,
+      device_ids: picked($("anDevices")), receive_inbound: $("anInbound").checked } });
+    ["anName", "anHook", "anSender", "anLimit"].forEach(i => $(i).value = ""); $("anInbound").checked = false;
+    await loadApps();
+    showSecrets(`${r.name} is linked`, r);
+  } catch (e) { showErr($("anErr"), e); }
+};
+function editApp(c) {
+  const f = $("dlgForm");
+  const name = h("input", { value: c.name, maxlength: 120 }), hook = h("input", { value: c.webhook_url || "", placeholder: "none" });
+  const sender = h("input", { value: c.sender_name || "", maxlength: 40 }), limit = h("input", { type: "number", min: 0, value: c.daily_limit || "" });
+  const inbound = h("input", { type: "checkbox", checked: c.receive_inbound }), active = h("input", { type: "checkbox", checked: c.active });
+  const devs = h("div", { class: "bar" }); devicePicker(devs, c.device_ids);
+  const err = h("div", { class: "err" });
+  f.replaceChildren(h("h2", {}, "Edit " + c.name), h("label", {}, "Name"), name, h("label", {}, "Webhook URL (empty: none)"), hook,
+    h("label", {}, "Name in OTP texts"), sender, h("label", {}, "Daily limit (0: none)"), limit,
+    h("label", {}, "Phones (none ticked: any phone)"), devs,
+    h("label", { class: "check" }, inbound, "Hand it the SMS these phones receive"),
+    h("label", { class: "check" }, active, "Key active (untick to revoke)"), err,
+    h("div", { class: "bar", style: "margin-top:12px" }, h("button", { class: "btn primary", value: "ok", onclick: async ev => {
+      ev.preventDefault();
+      try {
+        const body = { name: name.value.trim(), sender_name: sender.value, daily_limit: +limit.value || 0, device_ids: picked(devs),
+                       receive_inbound: inbound.checked, active: active.checked };
+        if (hook.value.trim()) body.webhook_url = hook.value.trim(); else body.clear_webhook = true;
+        const r = await api(`/clients/${c.id}`, { method: "PATCH", body });
+        $("dlg").close(); await loadApps();
+        if (r.webhook_secret) showSecrets("Webhook signing secret for " + r.name, r);
+      } catch (e) { showErr(err, e); }
+    } }, "Save"), h("button", { class: "btn", value: "cancel" }, "Cancel"),
+      c.webhook_url ? h("button", { class: "btn", onclick: async ev => { ev.preventDefault(); const r = await api(`/clients/${c.id}/rotate-webhook-secret`, { method: "POST" }); $("dlg").close(); showSecrets("New webhook secret for " + c.name, r); } }, "New webhook secret") : ""));
+  $("dlg").onclose = null;
+  $("dlg").showModal();
+}
+async function rotate(c) {
+  if (!await ask("Make a new API key?", `The current key of ${c.name} stops working at once. Update the app's settings right after.`, "New key", true)) return;
+  showSecrets("New API key for " + c.name, await api(`/clients/${c.id}/rotate-key`, { method: "POST" }));
+  loadApps();
+}
+async function deleteApp(c) {
+  if (!await ask("Delete this app?", `${c.name}'s key stops working and what it still has queued is cancelled. Its sent log stays.`, "Delete", true)) return;
+  await api(`/clients/${c.id}`, { method: "DELETE" }); loadApps();
+}
+
+// --- messages ---------------------------------------------------------------------------
+let mOffset = 0;
+async function loadMessages(reset) {
+  if (reset) {
+    mOffset = 0;
+    if (may("clients.view") && !appsCache.length) appsCache = (await api("/clients")).clients;
+    const sel = $("mapp"), cur = sel.value;
+    sel.replaceChildren(h("option", { value: "" }, "Any app"), ...appsCache.map(c => h("option", { value: c.id }, c.name)));
+    sel.value = cur;
+  }
+  const qs = new URLSearchParams({ limit: 100, offset: mOffset });
+  if ($("mq").value.trim()) qs.set("q", $("mq").value.trim());
+  if ($("mstatus").value) qs.set("status", $("mstatus").value);
+  if ($("mapp").value) qs.set("client_id", $("mapp").value);
+  const r = await api("/messages?" + qs);
+  $("mtotal").textContent = `${r.total} message${r.total === 1 ? "" : "s"}`;
+  const manage = may("messages.manage"), body = may("messages.body");
+  const rows = r.messages.map(m => h("tr", {},
+    h("td", { class: "nowrap" }, when(m.created_at)), h("td", { class: "nowrap mono" }, m.to),
+    h("td", {}, pill(m.status), m.error ? h("div", { class: "mute" }, m.error) : ""),
+    h("td", {}, m.app || ""), h("td", {}, m.channel), h("td", {}, m.device || ""),
+    body ? h("td", { class: "body" }, m.body ?? h("span", { class: "mute" }, "erased")) : "",
+    h("td", { class: "mute mono" }, m.external_ref || m.id),
+    h("td", { class: "acts" }, manage && m.status === "queued" ? h("button", { class: "btn", onclick: () => api(`/messages/${m.id}/cancel`, { method: "POST" }).then(() => loadMessages(true)) }, "Cancel") : "",
+      manage && ["failed", "expired"].includes(m.status) ? h("button", { class: "btn", onclick: () => api(`/messages/${m.id}/retry`, { method: "POST" }).then(() => loadMessages(true)).catch(e => notice("Not retried", h("p", {}, e.message))) }, "Retry") : "")));
+  const head = ["Queued", "To", "Status", "App", "Channel", "Phone", ...(body ? ["Text"] : []), "Ref", ""];
+  if (reset) tbl($("messages"), head, rows, "No messages.");
+  else $("messages").querySelector("tbody").append(...rows);
+  mOffset += r.messages.length;
+  $("mmore").classList.toggle("hide", mOffset >= r.total);
+}
+$("mgo").onclick = () => loadMessages(true);
+$("mq").addEventListener("keydown", e => { if (e.key === "Enter") loadMessages(true); });
+$("mmore").onclick = () => loadMessages(false);
+
+// --- inbox ------------------------------------------------------------------------------
+async function loadInbox() {
+  const r = await api("/inbox?limit=200");
+  const body = may("messages.body");
+  tbl($("inbox"), ["Received", "From", "Phone", ...(body ? ["Text"] : [])], r.messages.map(i => h("tr", {},
+    h("td", { class: "nowrap" }, when(i.received_at)), h("td", { class: "mono nowrap" }, i.from), h("td", {}, i.device || ""),
+    body ? h("td", { class: "body" }, i.body ?? h("span", { class: "mute" }, "erased")) : "")), "No SMS received yet.");
+}
+
+// --- send ---------------------------------------------------------------------------------
+const GSM = "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà";
+const EXT = "^{}\\[~]|€\f";
+function segs(t) {
+  const gsm = [...t].every(c => GSM.includes(c) || EXT.includes(c));
+  const n = gsm ? [...t].reduce((a, c) => a + (EXT.includes(c) ? 2 : 1), 0) : t.length;
+  const [one, many] = gsm ? [160, 153] : [70, 67];
+  return { n, parts: n <= one ? 1 : Math.ceil(n / many), gsm };
+}
+$("sBody").addEventListener("input", () => {
+  const s = segs($("sBody").value);
+  $("sCount").textContent = `${s.n} characters · ${s.parts} SMS${s.gsm ? "" : " (Unicode)"}`;
+});
+async function loadSend() {
+  if (may("devices.view")) devicesCache = (await api("/devices")).devices;
+  if (may("clients.view")) appsCache = (await api("/clients")).clients;
+  $("sDev").replaceChildren(h("option", { value: "" }, "Any online phone"), ...devicesCache.map(d => h("option", { value: d.id }, `${d.label || d.id}${d.online ? "" : " (offline)"}`)));
+  $("sApp").replaceChildren(h("option", { value: "" }, "Console"), ...appsCache.map(c => h("option", { value: c.id }, c.name)));
+}
+$("sGo").onclick = async () => {
+  showErr($("sErr")); $("sOut").textContent = "";
+  try {
+    const m = await api("/messages", { method: "POST", body: { to: $("sTo").value, body: $("sBody").value,
+      device_id: $("sDev").value || null, client_id: $("sApp").value || null } });
+    $("sOut").textContent = `Queued for ${m.to} (${m.segments} SMS), id ${m.id}. Follow it under Messages.`;
+    $("sBody").value = ""; $("sCount").textContent = "";
+  } catch (e) { showErr($("sErr"), e); }
+};
+
+// --- users ---------------------------------------------------------------------------------
+async function loadUsers() {
+  const [u, r] = await Promise.all([api("/users"), api("/roles")]);
+  $("uRole").replaceChildren(...Object.entries(r.roles).map(([k]) => h("option", { value: k, selected: k === (u.users.length ? "operator" : "owner") }, k)));
+  tbl($("users"), ["User", "Role", "Last sign-in", ""], u.users.map(x => h("tr", {},
+    h("td", {}, x.username), h("td", {}, h("select", { onchange: e => api(`/users/${x.username}`, { method: "PATCH", body: { role: e.target.value } }).catch(err => { notice("Not changed", h("p", {}, err.message)); loadUsers(); }) },
+      Object.keys(r.roles).map(k => h("option", { value: k, selected: k === x.role }, k)))),
+    h("td", { class: "nowrap" }, when(x.last_login_at) || "never"),
+    h("td", { class: "acts" }, h("button", { class: "btn danger", onclick: async () => {
+      if (await ask("Delete user?", `${x.username} can no longer sign in.`, "Delete", true)) api(`/users/${x.username}`, { method: "DELETE" }).then(loadUsers).catch(e => notice("Not deleted", h("p", {}, e.message)));
+    } }, "Delete")))), "No console users yet. Create the first one (an owner) above; then sign in with it.");
+  tbl($("roles"), ["Role", "What it can do"], Object.entries(r.roles).map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", {}, v.label))));
+}
+$("uGo").onclick = async () => {
+  showErr($("uErr"));
+  try {
+    await api("/users", { method: "POST", body: { username: $("uName").value.trim(), password: $("uPass").value, role: $("uRole").value } });
+    $("uName").value = $("uPass").value = ""; loadUsers();
+  } catch (e) { showErr($("uErr"), e); }
+};
+
+// --- audit ----------------------------------------------------------------------------------
+async function loadAudit() {
+  const r = await api("/audit?limit=300");
+  $("chain").textContent = r.chain.ok ? `Trail intact (${r.chain.rows} entries checked).` : `Trail altered at entry ${r.chain.broken_at}.`;
+  $("chain").className = r.chain.ok ? "mute" : "err";
+  tbl($("audit"), ["When", "Who", "What", "On", "Detail"], r.entries.map(a => h("tr", {},
+    h("td", { class: "nowrap" }, when(a.at)), h("td", {}, a.actor), h("td", {}, a.action), h("td", { class: "mono" }, a.target || ""),
+    h("td", { class: "body" }, a.detail || ""))));
+}
+
+// --- account --------------------------------------------------------------------------------
+$("pwGo").onclick = async () => {
+  const r = await fetch("/admin/session/password", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ current: $("pwCur").value, new: $("pwNew").value }) });
+  $("pwOut").textContent = r.ok ? "Password changed." : ((await r.json().catch(() => ({}))).detail?.toString() || "Not changed.");
+  $("pwOut").className = r.ok ? "mute" : "err";
+  if (r.ok) $("pwCur").value = $("pwNew").value = "";
+};
+
+setInterval(() => { if (tab === "overview" && me.role && !document.hidden) loadOverview().catch(() => {}); }, 15000);
+loadMe().then(ok => show(ok));
+</script>
+</body>
+</html>

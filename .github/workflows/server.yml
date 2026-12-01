@@ -1,0 +1,24 @@
+name: Server
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ["gateway/**"]
+  pull_request:
+    paths-ignore: ["gateway/**"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check app tests
+      - run: pytest -q
+      - name: Docker image builds
+        run: docker build -t get-sms:ci .

@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>get.sms guide</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --ink:#16202c; --mute:#667085; --line:#e3e6eb; --brand:#1769aa; --code:#eef1f5; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#10151b; --card:#19212b; --ink:#e8edf3; --mute:#93a0b1; --line:#2a3542; --brand:#5aa9e6; --code:#0d1217; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:860px; margin:0 auto; padding:24px 16px 64px; }
+  h1 { font-size:28px; margin:8px 0 4px; } h1 span { color:var(--brand); }
+  h2 { font-size:20px; margin:36px 0 8px; padding-top:8px; border-top:1px solid var(--line); }
+  h3 { font-size:16px; margin:20px 0 6px; }
+  a { color:var(--brand); }
+  p.lead { color:var(--mute); margin-top:0; }
+  pre { background:var(--code); border:1px solid var(--line); border-radius:10px; padding:12px 14px; overflow:auto; font-size:13.5px; line-height:1.5; }
+  code { font-family:ui-monospace,monospace; font-size:.92em; }
+  :not(pre) > code { background:var(--code); padding:1px 5px; border-radius:5px; }
+  table { width:100%; border-collapse:collapse; font-size:14.5px; display:block; overflow-x:auto; }
+  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--mute); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .tabs { display:flex; gap:4px; flex-wrap:wrap; margin-top:12px; }
+  .tabs button { font:inherit; font-size:13px; padding:5px 11px; border:1px solid var(--line); background:var(--card); color:var(--ink); border-radius:8px; cursor:pointer; }
+  .tabs button.on { background:var(--brand); border-color:var(--brand); color:#fff; }
+  .tabs + pre { margin-top:6px; }
+  nav.toc { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 16px; font-size:14.5px; }
+  nav.toc a { margin-right:14px; white-space:nowrap; line-height:2; }
+  .note { background:var(--card); border-left:3px solid var(--brand); padding:8px 14px; border-radius:6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>get<span>.sms</span> integration guide</h1>
+  <p class="lead">Send and receive SMS from your own Android phones and SIMs, for any app, over one REST API.</p>
+  <nav class="toc">
+    <a href="#how">How it works</a><a href="#start">Start</a><a href="#send">Send</a><a href="#otp">OTP</a>
+    <a href="#status">Status</a><a href="#webhooks">Webhooks</a><a href="#inbound">Received SMS</a>
+    <a href="#errors">Errors</a><a href="#phones">Phones</a><a href="/docs">API reference</a>
+  </nav>
+
+  <h2 id="how">How it works</h2>
+  <p>Your server queues an SMS here. A <b>gateway phone</b> (an Android phone running the get.sms Gateway app,
+    with a SIM) asks for work every few seconds, sends each SMS from its SIM and reports how it went. SMS the
+    phone receives come back to your server by webhook. Nothing goes through an SMS provider; you pay your
+    SIM's own rates.</p>
+  <ul>
+    <li>A quiet phone asks at least every <b data-meta="poll_max_seconds"></b> s, and every 5 s while busy, so an SMS usually leaves within seconds.</li>
+    <li>A failed SMS goes back to the queue (for any of your app's phones) until it has been tried <b data-meta="max_attempts"></b> times.</li>
+    <li>An SMS no phone sent within <b data-meta="default_ttl_minutes"></b> minutes (or your <code>ttl_minutes</code>) ends as <code>expired</code>.</li>
+    <li>One-time codes go first in the queue, then transactional and support SMS, then marketing.</li>
+    <li>Message text is encrypted at rest and erased <b data-meta="retention_days"></b> days after it is finished (0: kept).</li>
+  </ul>
+
+  <h2 id="start">Start</h2>
+  <ol>
+    <li>In the console (<a href="/admin">/admin</a>) open <b>Phones</b>, get a pairing code and type it into the Gateway app.</li>
+    <li>Open <b>Apps</b>, create an app (one per system that sends: get.ride, your shop, your CRM) and copy its
+      <b>API key</b>, and its <b>webhook secret</b> if you gave a webhook URL. Both are shown once.</li>
+    <li>Choose which phones carry the app's SMS (none ticked: any phone), and whether it gets received SMS.</li>
+  </ol>
+  <p>Every call sends the key in <code>X-API-Key</code> (or <code>Authorization: Bearer</code>). Keep it on your server;
+    never put it in a mobile app or a web page. Base address: <code class="base"></code></p>
+
+  <h2 id="send">Send an SMS</h2>
+  <p><code>POST /v1/messages</code> queues one SMS and answers <code>202</code> with its id.</p>
+  <table>
+    <tr><th>Field</th><th>Meaning</th></tr>
+    <tr><td><code>to</code></td><td>The number. <code>+60123456789</code>; a local number starting with 0 gets country code <b data-meta="default_country_code"></b>.</td></tr>
+    <tr><td><code>body</code></td><td>The text, up to 1600 characters (long texts go as several SMS; the answer says how many in <code>segments</code>).</td></tr>
+    <tr><td><code>channel</code></td><td><code>otp</code>, <code>transactional</code> (default), <code>support</code> or <code>marketing</code>: the queue order.</td></tr>
+    <tr><td><code>external_ref</code></td><td>Your own id (a booking, an order). Returned in webhooks; you can search by it.</td></tr>
+    <tr><td><code>ttl_minutes</code></td><td>Expire if not sent by then (default <span data-meta="default_ttl_minutes"></span>).</td></tr>
+    <tr><td><code>device_id</code></td><td>Send only from this phone (one of the app's).</td></tr>
+  </table>
+  <div class="tabs" data-for="send"></div><pre id="send-code"></pre>
+  <p>Up to 100 at once: <code>POST /v1/messages/batch</code> with <code>{"messages": [ ... ]}</code>. All or nothing: one bad number refuses the batch and says which.</p>
+
+  <h2 id="otp">One-time codes</h2>
+  <p>get.sms makes the code, sends it and checks it; the code never comes back to your server.</p>
+  <pre id="otp-code"></pre>
+  <ul>
+    <li>Optional: <code>length</code> 4–8 (6), <code>ttl_seconds</code> 60–3600 (<span data-meta="otp_ttl_seconds"></span>),
+      <code>template</code> with <code>{code}</code>, <code>{app}</code> (the app's "Name in OTP texts") and <code>{minutes}</code>.</li>
+    <li><code>verify</code> answers <code>{"valid": true}</code>, or <code>valid: false</code> with <code>reason</code>:
+      <code>wrong_code</code> (with <code>attempts_left</code>), <code>expired</code>, <code>already_used</code>,
+      <code>too_many_attempts</code> (after <span data-meta="otp_max_attempts"></span>) or <code>not_found</code>.</li>
+    <li>A new code for the same number replaces the old one. One code per number every <span data-meta="otp_resend_seconds"></span> s (<code>429</code> otherwise).</li>
+    <li>If the SMS fails or expires, the code stops working too.</li>
+  </ul>
+
+  <h2 id="status">Status</h2>
+  <p><code>GET /v1/messages/{id}</code>, or <code>GET /v1/messages?external_ref=…&amp;status=…</code>.
+    <code>DELETE /v1/messages/{id}</code> cancels one no phone has taken yet.</p>
+  <table>
+    <tr><th>Status</th><th>Meaning</th></tr>
+    <tr><td><code>queued</code></td><td>Waiting for a phone.</td></tr>
+    <tr><td><code>sending</code></td><td>A phone has it and is sending.</td></tr>
+    <tr><td><code>sent</code></td><td>The phone's network accepted every part. (Handset delivery is not reported.)</td></tr>
+    <tr><td><code>failed</code></td><td>Tried <span data-meta="max_attempts"></span> times; <code>error</code> says why (no credit, no service, a barred number…).</td></tr>
+    <tr><td><code>expired</code></td><td>No phone sent it in time (all phones offline?).</td></tr>
+    <tr><td><code>cancelled</code></td><td>Cancelled by you or in the console.</td></tr>
+  </table>
+  <p><code>GET /v1/devices</code> shows whether your app's phones are online; <code>GET /v1/me</code> your daily limit and today's use.</p>
+
+  <h2 id="webhooks">Webhooks</h2>
+  <p>Give the app a webhook URL and get.sms POSTs JSON to it: <code>message.sent</code>, <code>message.failed</code>,
+    <code>message.expired</code>, <code>message.cancelled</code> and <code>sms.received</code>. Answer with any 2xx;
+    otherwise it is tried again after 5 s, 30 s and 2 min. Message events never carry the text.</p>
+  <pre>{"event":"message.sent","id":"msg_…","external_ref":"booking-1042","to":"+60123456789","status":"sent",
+ "error":null,"attempts":1,"device_id":"dev_…","sent_at":"2026-12-01T09:30:02Z","finished_at":"2026-12-01T09:30:02Z"}</pre>
+  <h3>Check the signature</h3>
+  <p><code>X-GetSMS-Signature: sha256=HEX(HMAC_SHA256(secret, timestamp + "." + raw body))</code> with
+    <code>X-GetSMS-Timestamp</code>. Refuse anything that does not match, or is more than 5 minutes old.</p>
+  <div class="tabs" data-for="hook"></div><pre id="hook-code"></pre>
+
+  <h2 id="inbound">Received SMS</h2>
+  <p>Tick "Hand it the SMS these phones receive" for the app. Each SMS a phone receives then reaches it as
+    <code>sms.received</code>, and stays readable with <code>GET /v1/inbox?since=…</code>:</p>
+  <pre>{"event":"sms.received","id":"in_…","from":"+60199999999","body":"STOP","device_id":"dev_…",
+ "sim_number":"+60111111111","received_at":"2026-12-01T09:31:00Z"}</pre>
+
+  <h2 id="errors">Errors</h2>
+  <table>
+    <tr><th>Code</th><th>Meaning</th></tr>
+    <tr><td>401</td><td>No key, a wrong key, or a revoked app.</td></tr>
+    <tr><td>404</td><td>Not found, or another app's.</td></tr>
+    <tr><td>409</td><td>Cannot cancel: already taken or finished.</td></tr>
+    <tr><td>422</td><td>A bad number or field; <code>detail</code> says which.</td></tr>
+    <tr><td>429</td><td>The app's daily limit, or an OTP asked too soon.</td></tr>
+  </table>
+
+  <h2 id="phones">Gateway phones</h2>
+  <ul>
+    <li>Any Android 8+ phone with a SIM and SMS credit. Install the get.sms Gateway APK, allow SMS, phone and notifications, and
+      <b>unrestricted battery use</b> (or Android pauses it with the screen off).</li>
+    <li>Pair it with a code from <b>Phones</b> (valid <span>10</span> minutes). The phone keeps a key of its own; removing it in the console unpairs it at once.</li>
+    <li>On a dual-SIM phone choose the sending SIM in the app. Several phones can share the load and cover for each other.</li>
+    <li>Carriers limit how many SMS a SIM may send; for bulk marketing use several phones and SIMs.</li>
+  </ul>
+</main>
+<script>
+const base = location.origin;
+const KEY = "sk_your_api_key";
+const SNIPPETS = {
+  send: {
+    curl: `curl -X POST ${base}/v1/messages \\
+  -H "X-API-Key: ${KEY}" -H "Content-Type: application/json" \\
+  -d '{"to": "+60123456789", "body": "Your driver Ali is 2 minutes away.", "external_ref": "booking-1042"}'`,
+    "Node / Deno": `const r = await fetch("${base}/v1/messages", {
+  method: "POST",
+  headers: { "X-API-Key": process.env.GETSMS_KEY, "Content-Type": "application/json" },
+  body: JSON.stringify({ to: "+60123456789", body: "Your driver Ali is 2 minutes away.", external_ref: "booking-1042" }),
+});
+const msg = await r.json(); // { id: "msg_…", status: "queued", segments: 1, … }`,
+    Python: `import httpx, os
+r = httpx.post("${base}/v1/messages",
+               headers={"X-API-Key": os.environ["GETSMS_KEY"]},
+               json={"to": "+60123456789", "body": "Your driver Ali is 2 minutes away.", "external_ref": "booking-1042"})
+r.raise_for_status()
+print(r.json()["id"])`,
+    PHP: `$ch = curl_init("${base}/v1/messages");
+curl_setopt_array($ch, [
+  CURLOPT_POST => true, CURLOPT_RETURNTRANSFER => true,
+  CURLOPT_HTTPHEADER => ["X-API-Key: " . getenv("GETSMS_KEY"), "Content-Type: application/json"],
+  CURLOPT_POSTFIELDS => json_encode(["to" => "+60123456789", "body" => "Your driver Ali is 2 minutes away."]),
+]);
+$msg = json_decode(curl_exec($ch), true);`,
+    "Supabase edge function": `// supabase/functions/send-sms/index.ts — the key lives in the function's secrets (GETSMS_KEY)
+Deno.serve(async (req) => {
+  const { to, body, ref } = await req.json();
+  const r = await fetch("${base}/v1/messages", {
+    method: "POST",
+    headers: { "X-API-Key": Deno.env.get("GETSMS_KEY")!, "Content-Type": "application/json" },
+    body: JSON.stringify({ to, body, external_ref: ref }),
+  });
+  return new Response(await r.text(), { status: r.status, headers: { "Content-Type": "application/json" } });
+});`,
+  },
+  hook: {
+    "Node / Deno": `import crypto from "node:crypto";
+function verify(rawBody, headers, secret) {
+  const ts = headers["x-getsms-timestamp"];
+  if (Math.abs(Date.now() / 1000 - Number(ts)) > 300) return false;
+  const want = "sha256=" + crypto.createHmac("sha256", secret).update(ts + "." + rawBody).digest("hex");
+  const got = headers["x-getsms-signature"] || "";
+  return got.length === want.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(want));
+}`,
+    Python: `import hmac, hashlib, time
+def verify(raw_body: bytes, headers, secret: str) -> bool:
+    ts = headers.get("X-GetSMS-Timestamp", "0")
+    if abs(time.time() - int(ts)) > 300:
+        return False
+    want = "sha256=" + hmac.new(secret.encode(), ts.encode() + b"." + raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want, headers.get("X-GetSMS-Signature", ""))`,
+    PHP: `function verify(string $raw, string $ts, string $sig, string $secret): bool {
+  if (abs(time() - (int)$ts) > 300) return false;
+  return hash_equals("sha256=" . hash_hmac("sha256", $ts . "." . $raw, $secret), $sig);
+}`,
+  },
+};
+for (const box of document.querySelectorAll(".tabs")) {
+  const set = SNIPPETS[box.dataset.for], out = document.getElementById(box.dataset.for + "-code");
+  const pick = name => { out.textContent = set[name]; box.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.textContent === name)); };
+  for (const name of Object.keys(set)) { const b = document.createElement("button"); b.textContent = name; b.onclick = () => pick(name); box.append(b); }
+  pick(Object.keys(set)[0]);
+}
+document.getElementById("otp-code").textContent = `# 1. Send a code
+curl -X POST ${base}/v1/otp -H "X-API-Key: ${KEY}" -H "Content-Type: application/json" \\
+  -d '{"to": "+60123456789"}'
+# → {"id": "otp_…", "to": "+60123456789", "expires_at": "…", "message_id": "msg_…"}
+
+# 2. Check what the user typed
+curl -X POST ${base}/v1/otp/verify -H "X-API-Key: ${KEY}" -H "Content-Type: application/json" \\
+  -d '{"id": "otp_…", "code": "482913"}'
+# → {"valid": true, "id": "otp_…", "to": "+60123456789"}`;
+document.querySelectorAll(".base").forEach(e => e.textContent = base);
+fetch("/guide/meta").then(r => r.json()).then(m => {
+  document.querySelectorAll("[data-meta]").forEach(e => e.textContent = m[e.dataset.meta]);
+}).catch(() => {});
+</script>
+</body>
+</html>

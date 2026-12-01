@@ -1,0 +1,39 @@
+services:
+  sms:
+    build: .
+    image: get-sms:1
+    container_name: getsms
+    restart: unless-stopped
+    env_file: .env
+    mem_limit: 256m
+    ports:
+      # Published on localhost only: the Cloudflare tunnel below reaches the
+      # container over the compose network, so nothing is exposed on the LAN.
+      # Use "8090:8080" instead to reach the console from other LAN machines.
+      - "127.0.0.1:${SMS_PORT:-8090}:8080"
+    volumes:
+      # Database (message text encrypted). On the Synology: /volume1/docker/sms/data
+      - ${SMS_DATA_PATH:-./data}:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  # HTTPS at sms.getcdn.link without opening a port, as get.ekyc does.
+  # Start with: docker compose --profile tunnel up -d
+  # In Cloudflare Zero Trust, point the tunnel's public hostname
+  # (sms.getcdn.link) at service HTTP  sms:8080, and put TUNNEL_TOKEN in .env.
+  tunnel:
+    image: cloudflare/cloudflared:2024.10.1
+    container_name: getsms-tunnel
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      # Optional here, so the sms service still starts with the profile off.
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN:-}
+    depends_on:
+      - sms
