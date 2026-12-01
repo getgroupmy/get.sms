@@ -188,3 +188,14 @@ def test_app_route_can_be_changed_in_the_console(client, b360):
     app, _ = new_app(client)
     r = client.patch(f"/admin/api/clients/{app['id']}", json={"route": "fallback"}, headers=ADMIN)
     assert r.status_code == 200 and r.json()["route"] == "fallback"
+
+
+def test_the_token_never_reaches_the_access_log():
+    import logging
+
+    from app.routers.bulk360 import HideToken
+    rec = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', (
+        "127.0.0.1:1", "GET", f"/bulk360/dn/{DN_TOKEN}?msgid=1&status=DELIVERED", "1.1", 200), None)
+    HideToken().filter(rec)
+    line = rec.getMessage()
+    assert DN_TOKEN not in line and "/bulk360/dn/***?msgid=1" in line

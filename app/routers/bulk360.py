@@ -5,6 +5,8 @@ faking reports. A wrong token (or none set) answers 404, as if the address did n
 """
 from __future__ import annotations
 
+import logging
+import re
 import secrets
 
 from fastapi import APIRouter, HTTPException, Request
@@ -15,6 +17,22 @@ from ..config import get_settings
 from ..db import session_scope
 
 router = APIRouter(tags=["bulk360"])
+_TOKEN_IN_PATH = re.compile(r"(/bulk360/dn/)[^/?\s\"]+")
+
+
+class HideToken(logging.Filter):
+    """The token is the only thing that keeps others from faking delivery reports: never log it.
+    uvicorn's access log passes the path as one of its arguments."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and any("/bulk360/dn/" in str(a) for a in record.args):
+            record.args = tuple(_TOKEN_IN_PATH.sub(r"\1***", a) if isinstance(a, str) else a for a in record.args)
+        elif isinstance(record.msg, str) and "/bulk360/dn/" in record.msg:
+            record.msg = _TOKEN_IN_PATH.sub(r"\1***", record.msg)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(HideToken())
 
 
 def _handle(p: dict) -> bool:
