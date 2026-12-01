@@ -490,6 +490,7 @@ async function loadApps() {
     h("td", { class: "mono", style: "max-width:220px" }, c.webhook_url || ""),
     h("td", { class: "acts" }, manage ? [
       h("button", { class: "btn", onclick: () => editApp(c) }, "Edit"),
+      h("button", { class: "btn", onclick: () => smsOtpApp(c) }, "OTP by SMS"),
       h("button", { class: "btn", onclick: () => rotate(c) }, "New key"),
       h("button", { class: "btn danger", onclick: () => deleteApp(c) }, "Delete")] : ""))),
     "No app linked yet.");
@@ -529,6 +530,41 @@ function editApp(c) {
       } catch (e) { showErr(err, e); }
     } }, "Save"), h("button", { class: "btn", value: "cancel" }, "Cancel"),
       c.webhook_url ? h("button", { class: "btn", onclick: async ev => { ev.preventDefault(); const r = await api(`/clients/${c.id}/rotate-webhook-secret`, { method: "POST" }); $("dlg").close(); showSecrets("New webhook secret for " + c.name, r); } }, "New webhook secret") : ""));
+  $("dlg").onclose = null;
+  $("dlg").showModal();
+}
+async function smsOtpApp(c) {
+  let s;
+  try { s = await api(`/clients/${c.id}/sms-otp`); } catch (e) { notice("Could not load", h("p", {}, e.message)); return; }
+  const f = $("dlgForm");
+  const reply = h("input", { type: "checkbox", checked: s.reply_enabled }), inbound = h("input", { type: "checkbox", checked: s.inbound_enabled });
+  const kw = h("input", { value: s.keyword || "", maxlength: 20, placeholder: "GETRIDE" });
+  const cc = h("input", { value: (s.countries || []).join(", "), placeholder: "60, 65" });
+  const tpl = h("input", { value: s.reply_template || "", maxlength: 300, placeholder: "Your {app} code is {code}. It expires in {minutes} minutes. Do not share it." });
+  const perHour = h("input", { type: "number", min: 1, max: 20, value: s.per_number_per_hour });
+  const devs = h("div", { class: "bar" }); devicePicker(devs, s.device_ids || []);
+  const err = h("div", { class: "err" });
+  const nums = s.numbers.length ? s.numbers.map(n => `${n.number}${n.online ? "" : " (offline)"}`).join(", ") : "none: set a SIM number on the phone (Phones → Edit)";
+  f.replaceChildren(h("h2", {}, "OTP by SMS: " + c.name),
+    h("p", { class: "mute" }, "Users text the app's number instead of waiting for a code. Only numbers whose country code is listed get anything back; refused requests get no reply. The app can also switch these from its side (PATCH /v1/sms-otp)."),
+    s.available ? "" : h("p", { class: "err" }, "Switched off for the whole server (SMS_OTP_BY_SMS=false)."),
+    h("label", { class: "check" }, reply, h("span", {}, h("b", {}, "Reply: "), "users text the keyword; get.sms texts a code back")),
+    h("label", { class: "check" }, inbound, h("span", {}, h("b", {}, "Inbound: "), "the app shows a code; users text it; nothing is sent back")),
+    h("label", {}, "Keyword users text"), kw,
+    h("label", {}, "Allowed country codes (comma separated)"), cc,
+    h("label", {}, "Phones that receive the requests (none ticked: the app's phones)"), devs,
+    h("p", { class: "mute" }, "Numbers users text: " + nums),
+    h("label", {}, "Reply text (optional, must contain {code})"), tpl,
+    h("label", {}, "Requests per number per hour"), perHour, err,
+    h("div", { class: "bar", style: "margin-top:12px" }, h("button", { class: "btn primary", value: "ok", onclick: async ev => {
+      ev.preventDefault();
+      try {
+        await api(`/clients/${c.id}/sms-otp`, { method: "PATCH", body: { reply_enabled: reply.checked, inbound_enabled: inbound.checked,
+          keyword: kw.value.trim() || null, countries: cc.value.split(/[ ,]+/).filter(Boolean), reply_template: tpl.value.trim() || null,
+          per_number_per_hour: +perHour.value || 3, device_ids: picked(devs) } });
+        $("dlg").close(); loadApps();
+      } catch (e) { showErr(err, e); }
+    } }, "Save"), h("button", { class: "btn", value: "cancel" }, "Cancel")));
   $("dlg").onclose = null;
   $("dlg").showModal();
 }
@@ -581,9 +617,11 @@ $("mmore").onclick = () => loadMessages(false);
 async function loadInbox() {
   const r = await api("/inbox?limit=200");
   const body = may("messages.body");
-  tbl($("inbox"), ["Received", "From", "Phone", ...(body ? ["Text"] : [])], r.messages.map(i => h("tr", {},
+  tbl($("inbox"), ["Received", "From", "Phone", ...(body ? ["Text"] : []), "OTP by SMS"], r.messages.map(i => h("tr", {},
     h("td", { class: "nowrap" }, when(i.received_at)), h("td", { class: "mono nowrap" }, i.from), h("td", {}, i.device || ""),
-    body ? h("td", { class: "body" }, i.body ?? h("span", { class: "mute" }, "erased")) : "")), "No SMS received yet.");
+    body ? h("td", { class: "body" }, i.body ?? h("span", { class: "mute" }, "erased")) : "",
+    h("td", {}, !i.handled ? "" : i.handled.startsWith("otp.refused") ? h("span", { class: "failed" }, i.handled.replace("otp.refused: ", "refused: "))
+      : pill(i.handled.startsWith("otp.verified") ? "verified" : "code sent", "sent")))), "No SMS received yet.");
 }
 
 // --- send ---------------------------------------------------------------------------------

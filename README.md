@@ -15,6 +15,7 @@ a Cloudflare tunnel to a `*.getcdn.link` hostname).
 |---|---|
 | **Send** | `POST /v1/messages` (or `/batch`, up to 100). Numbers are normalised (`012-345 6789` → `+60123456789`); long texts are split into parts on the phone |
 | **OTP** | `POST /v1/otp` sends a code, `POST /v1/otp/verify` checks it. Only a keyed hash of the code is stored; in the console log only owners see the digits |
+| **OTP by SMS** | Users text the app's number: the keyword (get.sms texts a code back), or a code the app shows (nothing sent back). Switched on or off per app, by the console or the app itself; only allowed country codes ever get a reply |
 | **Receive** | SMS the phones receive reach the apps that take them (`sms.received` webhook, `GET /v1/inbox`) |
 | **Routing** | Each app picks its phones (or any phone). Several phones share the load and cover for each other |
 | **Reliability** | A failed SMS goes back to the queue for any of the app's phones, up to 3 tries. A phone that dies mid-send has its SMS taken again after 5 minutes. A received SMS leaves the phone only once the server has it |
@@ -280,9 +281,11 @@ curl -X POST https://sms.getcdn.link/v1/messages \
 | `DELETE /v1/messages/{id}` | Cancel one no phone has taken |
 | `POST /v1/otp`, `POST /v1/otp/verify`, `GET /v1/otp/{id}` | One-time codes |
 | `GET /v1/inbox` | SMS the app's phones received (when the app takes them) |
+| `GET /v1/sms-otp`, `PATCH /v1/sms-otp`, `POST /v1/otp/inbound` | OTP by SMS request: settings and numbers, switch on or off, start an inbound check |
 | `GET /v1/devices`, `GET /v1/me` | The app's phones and whether they are online; its limit and use today |
 
 Webhooks: `message.sent`, `message.failed`, `message.expired`, `message.cancelled`, `sms.received`,
+`otp.requested`, `otp.verified`, `otp.refused`,
 signed `X-GetSMS-Signature: sha256=HMAC(secret, timestamp + "." + body)` with `X-GetSMS-Timestamp`,
 retried after 5 s, 30 s and 2 min. Message events never include the text.
 
