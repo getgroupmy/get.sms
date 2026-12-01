@@ -231,6 +231,10 @@
       <h2>Delivery reports</h2>
       <div id="b360Dn" class="mute"></div>
     </div>
+    <div class="card">
+      <h2>Incoming messages (2-way)</h2>
+      <div id="b360Mo" class="mute"></div>
+    </div>
   </section>
 
   <section id="tab-changes" class="tab hide">
@@ -462,6 +466,28 @@ async function loadBulk360Tab() {
   } }, b360.delivery_report_url ? "Make a new address" : "Make the address")));
   else if (b360.dn_token_from_env) parts.push(h("p", {}, "Set in .env (SMS_BULK360_DN_TOKEN): change it there."));
   dn.replaceChildren(...parts);
+
+  const mo = $("b360Mo");
+  const mp = [h("p", { style: "margin-top:0" }, "Only with Bulk360's 2-way messaging: SMS people send to the Bulk360 number come to get.sms, at a secret address. Paste it into Bulk360's ",
+    h("b", {}, "Incoming Message Hook"), " (Configurations → HTTP API). They then show in the Inbox, go to apps that take received SMS (those sending through Bulk360, or using any phone), and work with OTP by SMS for apps that tick the Bulk360 number (Apps → OTP by SMS).")];
+  if (b360.incoming_url) mp.push(h("p", {}, h("span", { class: "mono" }, b360.incoming_url)));
+  else if (b360.incoming) mp.push(h("p", {}, "Set up (only those who manage Bulk360 see the address)."));
+  else mp.push(h("p", {}, "Not set up."));
+  if (manage && !b360.mo_token_from_env) mp.push(h("div", { class: "bar" }, h("button", { class: "btn", onclick: async () => {
+    if (b360.incoming_url && !await ask("Make a new address?", "The current address stops working at once. Paste the new one into Bulk360's Incoming Message Hook.", "New address", true)) return;
+    await api("/bulk360/incoming-address", { method: "POST" }); loadBulk360Tab();
+  } }, b360.incoming_url ? "Make a new address" : "Make the address")));
+  else if (b360.mo_token_from_env) mp.push(h("p", {}, "Set in .env (SMS_BULK360_MO_TOKEN): change it there."));
+  if (manage) {
+    const num = h("input", { value: b360.mo_number || "", placeholder: "the 2-way number or short code Bulk360 gave you", maxlength: 40, style: "max-width:340px" });
+    const msg = h("span", { class: "mute" });
+    mp.push(h("label", {}, "Bulk360 2-way number (shown to apps as the number users text)"),
+      h("div", { class: "bar" }, num, h("button", { class: "btn", onclick: async () => {
+        try { const r = await api("/bulk360/incoming-number", { method: "PUT", body: { number: num.value } }); msg.textContent = r.number ? `Saved: ${r.number}` : "Cleared."; b360.mo_number = r.number; }
+        catch (e) { msg.textContent = e.message; }
+      } }, "Save"), msg));
+  } else if (b360.mo_number) mp.push(h("p", {}, "Number: " + b360.mo_number));
+  mo.replaceChildren(...mp);
 }
 $("b360Add").onclick = async () => {
   showErr($("b360AddErr")); $("b360AddMsg").textContent = "";
@@ -685,6 +711,8 @@ async function smsOtpApp(c) {
   const tpl = h("input", { value: s.reply_template || "", maxlength: 300, placeholder: "Your {app} code is {code}. It expires in {minutes} minutes. Do not share it." });
   const perHour = h("input", { type: "number", min: 1, max: 20, value: s.per_number_per_hour });
   const devs = h("div", { class: "bar" }); devicePicker(devs, s.device_ids || []);
+  if (b360.incoming && b360.mo_number) devs.append(h("label", { class: "check" },
+    h("input", { type: "checkbox", value: "bulk360", checked: (s.device_ids || []).includes("bulk360") }), `Bulk360 2-way number (${b360.mo_number})`));
   const err = h("div", { class: "err" });
   const nums = s.numbers.length ? s.numbers.map(n => `${n.number}${n.online ? "" : " (offline)"}`).join(", ") : "none: set a SIM number on the phone (Phones → Edit)";
   f.replaceChildren(h("h2", {}, "OTP by SMS: " + c.name),
@@ -761,7 +789,7 @@ async function loadInbox() {
   const r = await api("/inbox?limit=200");
   const body = may("messages.body");
   tbl($("inbox"), ["Received", "From", "Phone", ...(body ? ["Text"] : []), "OTP by SMS"], r.messages.map(i => h("tr", {},
-    h("td", { class: "nowrap" }, when(i.received_at)), h("td", { class: "mono nowrap" }, i.from), h("td", {}, i.device || ""),
+    h("td", { class: "nowrap" }, when(i.received_at)), h("td", { class: "mono nowrap" }, i.from), h("td", {}, i.device || (i.provider === "bulk360" ? `Bulk360${i.to_number ? " (" + i.to_number + ")" : ""}` : "")),
     body ? h("td", { class: "body" }, i.body ?? h("span", { class: "mute" }, "erased")) : "",
     h("td", {}, !i.handled ? "" : i.handled.startsWith("otp.refused") ? h("span", { class: "failed" }, i.handled.replace("otp.refused: ", "refused: "))
       : pill(i.handled.startsWith("otp.verified") ? "verified" : "code sent", "sent")))), "No SMS received yet.");

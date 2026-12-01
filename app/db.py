@@ -150,7 +150,7 @@ class Message(Base):
 
 
 class Inbound(Base):
-    """An SMS a gateway phone received."""
+    """An SMS a gateway phone (or Bulk360's 2-way number) received."""
     __tablename__ = "inbound"
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     device_id: Mapped[str | None] = mapped_column(ForeignKey("devices.id", ondelete="SET NULL"), index=True)
@@ -160,6 +160,9 @@ class Inbound(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     client_id: Mapped[str | None] = mapped_column(String(40), index=True)  # an OTP request for this app
     handled: Mapped[str | None] = mapped_column(String(120))  # what get.sms did with it (OTP by SMS)
+    provider: Mapped[str | None] = mapped_column(String(20))  # None: a phone; "bulk360": its 2-way number
+    to_number: Mapped[str | None] = mapped_column(String(32))  # the number it was sent to, when known
+    provider_ref: Mapped[str | None] = mapped_column(String(80), index=True)  # the provider's id (no duplicates)
 
     device: Mapped[Device | None] = relationship()
 
@@ -261,7 +264,8 @@ _ADDED_COLUMNS = {
                  "provider_ref": "VARCHAR(80)", "delivery": "VARCHAR(20)", "delivery_error": "VARCHAR(20)",
                  "delivered_at": "DATETIME", "operator": "VARCHAR(20)", "bulk360_account": "VARCHAR(40)"},
     "otps": {"source": "VARCHAR(20) NOT NULL DEFAULT 'api'"},
-    "inbound": {"client_id": "VARCHAR(40)", "handled": "VARCHAR(120)"},
+    "inbound": {"client_id": "VARCHAR(40)", "handled": "VARCHAR(120)", "provider": "VARCHAR(20)",
+                "to_number": "VARCHAR(32)", "provider_ref": "VARCHAR(80)"},
 }
 
 

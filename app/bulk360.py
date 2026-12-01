@@ -47,7 +47,8 @@ ACCOUNT_ERRORS = {401, 402, 403, 412, 413}
 CODE_HELP = {
     401: "wrong SMS_BULK360_KEY or SMS_BULK360_SECRET",
     402: "the Bulk360 account is out of credit",
-    403: "Bulk360's HTTP API is off, or this server's IP is not on its whitelist",
+    403: "Bulk360's HTTP API is off, or this server's public IPv4 address is not on its whitelist "
+         "(Configurations > Whitelist IPs; find it with: curl -4 ifconfig.me)",
     406: "Bulk360 has not approved this message content",
     407: "Bulk360 found banned content and suspended the account",
     412: "the Bulk360 account is suspended, terminated or not activated",
@@ -322,12 +323,41 @@ def status() -> dict:
     latest_err = max((v for v in on if v["last_error"]), key=lambda v: v["last_error_at"] or "", default=None)
     latest_bal = max((v for v in on if v["balance"] is not None), key=lambda v: v["balance_at"] or "", default=None)
     return {"enabled": bool(on), "delivery_reports": bool(dn_token()), "dn_token_from_env": bool(s.bulk360_dn_token),
+            "incoming": bool(mo_token()), "mo_token_from_env": bool(s.bulk360_mo_token), "mo_number": mo_number(),
             "fallback_after_seconds": s.fallback_after_seconds, "accounts": views,
             "last_balance": latest_bal["balance"] if latest_bal else None,
             "last_currency": latest_bal["currency"] if latest_bal else None,
             "last_at": latest_bal["balance_at"] if latest_bal else None,
             "last_error": latest_err["last_error"] if latest_err else None,
             "last_error_at": latest_err["last_error_at"] if latest_err else None}
+
+
+def read_balance(status_code: int, raw: str) -> tuple[dict | None, str | None]:
+    """({balance, currency, credits}, None) or (None, error) from Bulk360's balance answer.
+
+    Documented: {"status": "success", "description": {"currency": "MYR", "balance": "935.0378",
+    "country": "MYS", "credits": 11402}}; errors {"status": 401, "description": "Invalid ..."}.
+    Bulk360's own example is not valid JSON (an unquoted success, trailing commas), so a
+    balance is also read from the text when the JSON does not parse."""
+    import json
+    try:
+        j = json.loads(raw)
+    except ValueError:
+        j = None
+    if isinstance(j, dict):
+        d = j.get("description") if isinstance(j.get("description"), dict) else j
+        if d.get("balance") is not None:
+            return {"balance": str(d["balance"]), "currency": d.get("currency"), "credits": d.get("credits")}, None
+        status = j.get("status", j.get("code", status_code))
+        desc = j.get("description") if isinstance(j.get("description"), str) else j.get("desc")
+        code = int(status) if str(status).isdigit() else None
+        help_ = f" ({CODE_HELP[code]})" if code in CODE_HELP else ""
+        return None, f"Bulk360 {status}: {desc or 'no balance in the answer'}{help_}"
+    m = re.search(r'"balance"\s*:\s*"?([0-9]+(?:\.[0-9]+)?)', raw)
+    if m:
+        cur = re.search(r'"currency"\s*:\s*"([A-Za-z]{3})"', raw)
+        return {"balance": m.group(1), "currency": cur.group(1) if cur else None, "credits": None}, None
+    return None, f"Bulk360 answered HTTP {status_code} with no balance"
 
 
 def balance(acct: Account) -> dict:
@@ -337,14 +367,113 @@ def balance(acct: Account) -> dict:
     try:
         r = httpx.get(s.bulk360_balance_url, params={"user": acct.key, "pass": acct.secret, "country": "MYS"},
                       timeout=15)
-        j = r.json()
-        if isinstance(j, dict) and j.get("balance") is not None:
-            st.update(balance=str(j["balance"]), currency=j.get("currency"), at=iso(utcnow()), error=None,
-                      error_at=None)
-            return account_view(acct) | {"source_of_balance": "now"}
-        err = f"Bulk360 {j.get('code', r.status_code)}: {j.get('desc', 'no balance in the answer')}" \
-            if isinstance(j, dict) else "no balance in the answer"
-    except (httpx.HTTPError, ValueError) as exc:
-        err = f"Bulk360 could not be asked ({type(exc).__name__})"
+        got, err = read_balance(r.status_code, r.text)
+    except httpx.HTTPError as exc:
+        got, err = None, f"Bulk360 could not be asked ({type(exc).__name__})"
+    if got is not None:
+        st.update(balance=got["balance"], currency=got["currency"], at=iso(utcnow()), error=None, error_at=None)
+        return account_view(acct) | {"source_of_balance": "now", "credits": got["credits"]}
     st.update(error=err, error_at=iso(utcnow()))
     return account_view(acct) | {"source_of_balance": "last_send", "error": err}
+
+
+# --- incoming SMS (Bulk360 2-way) ------------------------------------------------------------------
+# Bulk360's public API guide does not describe the Incoming Message Hook, so the usual names are
+# all accepted. A request with none of them is recorded (field names only) so the format shows.
+_FROM_KEYS = ("from", "msisdn", "sender", "originator", "mobile", "source", "phone", "src", "mo_from")
+_TEXT_KEYS = ("text", "message", "msg", "body", "content", "sms", "mo_text", "keyword_text")
+_TO_KEYS = ("to", "shortcode", "short_code", "dest", "destination", "receiver", "recipient", "dst", "longcode")
+_ID_KEYS = ("msgid", "msg_id", "moid", "mo_id", "id", "message_id", "messageid", "ref", "refid")
+_TIME_KEYS = ("timestamp", "time", "datetime", "date", "received_at", "receivedtime", "rcvd")
+_CODING_KEYS = ("coding", "charset", "encoding", "dcs", "type")
+
+
+def _first(p: dict, keys: tuple[str, ...]) -> str | None:
+    low = {k.lower().replace("-", "_"): v for k, v in p.items()}
+    for k in keys:
+        v = low.get(k)
+        if v is not None and str(v).strip():
+            return str(v).strip()
+    return None
+
+
+def _decode_text(text: str, coding: str | None) -> str:
+    """Unicode SMS often arrive as hex UCS-2 (e.g. 0048006900 = "Hi"); plain text stays as it is."""
+    c = (coding or "").strip().lower()
+    hexlike = len(text) >= 4 and len(text) % 4 == 0 and re.fullmatch(r"[0-9A-Fa-f]+", text) is not None
+    if hexlike and (c in ("8", "ucs2", "ucs-2", "unicode", "utf-16", "utf16", "utf-16be", "2") or not c):
+        try:
+            decoded = bytes.fromhex(text).decode("utf-16-be")
+            if decoded.isprintable() or c:
+                return decoded
+        except (ValueError, UnicodeDecodeError):
+            pass
+    return text
+
+
+def _parse_time(v: str | None):  # noqa: ANN202
+    from datetime import UTC, datetime
+    if not v:
+        return None
+    v = v.strip()
+    if v.isdigit() and len(v) in (10, 13):
+        return datetime.fromtimestamp(int(v[:10]), UTC).replace(tzinfo=None)
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y%m%d%H%M%S"):
+        try:  # Bulk360 is in Malaysia: a time without a zone is Malaysian time (UTC+8)
+            return datetime.strptime(v[:19], fmt) - timedelta(hours=8)
+        except ValueError:
+            continue
+    try:
+        d = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        return d.astimezone(UTC).replace(tzinfo=None) if d.tzinfo else d - timedelta(hours=8)
+    except ValueError:
+        return None
+
+
+def _international(number: str) -> str:
+    """60123456789 -> +60123456789 (Bulk360 leaves out the +); short codes and names stay as they are."""
+    n = number.strip()
+    if n.startswith("+") or not n.replace(" ", "").isdigit():
+        return n
+    digits = re.sub(r"\D", "", n)
+    return "+" + digits if len(digits) >= 7 else n
+
+
+def parse_incoming(params: dict) -> dict | None:
+    """{from, text, to, ref, received_at} from Bulk360's call, or None when it has no sender or text."""
+    sender, text = _first(params, _FROM_KEYS), _first(params, _TEXT_KEYS)
+    if not sender or text is None:
+        return None
+    to = _first(params, _TO_KEYS)
+    return {"from": _international(sender), "text": _decode_text(text, _first(params, _CODING_KEYS)),
+            "to": _international(to) if to else to, "ref": _first(params, _ID_KEYS),
+            "received_at": _parse_time(_first(params, _TIME_KEYS))}
+
+
+def incoming(db: Session, params: dict) -> str:
+    """One incoming SMS from Bulk360: stored, then OTP by SMS or the apps that take received SMS."""
+    from .db import audit
+    p = parse_incoming(params)
+    if p is None:
+        audit(db, "system", "bulk360.incoming_unrecognised", detail="fields: " + ", ".join(sorted(params))[:400])
+        log.warning("Bulk360 incoming message without a sender or text; fields: %s", ", ".join(sorted(params)))
+        return "unrecognised"
+    to = p["to"] or mo_number() or None
+    i = service.receive_external(db, "bulk360", p["from"], p["text"], p["received_at"], to, p["ref"])
+    return "duplicate" if i is None else "received"
+
+
+def mo_token() -> str:
+    env = get_settings().bulk360_mo_token
+    if env:
+        return env
+    with session_scope() as db:
+        row = db.get(Setting, "bulk360_mo_token")
+        return (row.value or "") if row else ""
+
+
+def mo_number() -> str:
+    """Bulk360's 2-way number users text, as set in the Bulk360 tab."""
+    with session_scope() as db:
+        row = db.get(Setting, "bulk360_mo_number")
+        return (row.value or "") if row else ""

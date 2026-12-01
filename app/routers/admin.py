@@ -574,8 +574,12 @@ def bulk360_status(ctx: Ctx = Depends(need("overview.view"))):
     Those who manage Bulk360 also get the delivery-report address (it holds a secret)."""
     out = bulk360.status()
     tok = bulk360.dn_token()
+    base = service.get_settings().public_url.rstrip("/")
     if ctx.can("bulk360.manage") and tok:
-        out["delivery_report_url"] = f"{service.get_settings().public_url.rstrip('/')}/bulk360/dn/{tok}"
+        out["delivery_report_url"] = f"{base}/bulk360/dn/{tok}"
+    mo = bulk360.mo_token()
+    if ctx.can("bulk360.manage") and mo:
+        out["incoming_url"] = f"{base}/bulk360/mo/{mo}"
     out["can_manage"] = ctx.can("bulk360.manage")
     return out
 
@@ -699,3 +703,41 @@ def bulk360_new_delivery_address(db: Session = Depends(get_db), ctx: Ctx = Depen
     audit(db, ctx.actor, "bulk360.delivery_address_changed")
     db.flush()
     return {"delivery_report_url": f"{service.get_settings().public_url.rstrip('/')}/bulk360/dn/{row.value}"}
+
+
+
+@router.post("/bulk360/incoming-address")
+def bulk360_new_incoming_address(db: Session = Depends(get_db), ctx: Ctx = Depends(need("bulk360.manage"))):
+    """Makes (or replaces) the secret Incoming Message Hook address. Paste the new one into Bulk360."""
+    from ..db import Setting
+    if service.get_settings().bulk360_mo_token:
+        raise HTTPException(409, "the address is set in .env (SMS_BULK360_MO_TOKEN); change it there")
+    row = db.get(Setting, "bulk360_mo_token") or Setting(key="bulk360_mo_token")
+    row.value = secrets.token_hex(24)
+    db.add(row)
+    audit(db, ctx.actor, "bulk360.incoming_address_changed")
+    db.flush()
+    return {"incoming_url": f"{service.get_settings().public_url.rstrip('/')}/bulk360/mo/{row.value}"}
+
+
+class Bulk360Number(BaseModel):
+    number: str = Field("", max_length=40, description="Bulk360's 2-way number users text; empty: none")
+
+
+@router.put("/bulk360/incoming-number")
+def bulk360_incoming_number(body: Bulk360Number, db: Session = Depends(get_db),
+                            ctx: Ctx = Depends(need("bulk360.manage"))):
+    from ..db import Setting
+    num = body.number.strip()
+    if num:
+        try:
+            num = phones.normalize(num, service.get_settings().default_country_code)
+        except phones.BadNumber as exc:
+            if not re.fullmatch(r"\d{4,8}", num):  # a short code is fine too
+                raise HTTPException(422, f"number: {exc}") from exc
+    row = db.get(Setting, "bulk360_mo_number") or Setting(key="bulk360_mo_number")
+    row.value = num or None
+    db.add(row)
+    audit(db, ctx.actor, "bulk360.incoming_number_set", detail=num or "none")
+    db.flush()
+    return {"number": num}

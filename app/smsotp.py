@@ -101,7 +101,7 @@ def clean(db: Session, patch: dict, allowed: set[str] | None = None) -> dict:
         elif k == "device_ids":
             ids = [str(x) for x in v] if isinstance(v, list) else []
             for i in ids:
-                if db.get(Device, i) is None:
+                if i != BULK360 and db.get(Device, i) is None:
                     raise SmsOtpError(422, f"device_ids: no phone {i}")
             out[k] = list(dict.fromkeys(ids))
         elif k == "per_number_per_hour":
@@ -129,6 +129,9 @@ def update(db: Session, c: ApiClient, changes: dict, actor: str) -> dict:
     return view(db, c)
 
 
+BULK360 = "bulk360"  # in device_ids: Bulk360's 2-way number also receives the requests (ticked explicitly)
+
+
 def _device_ids(db: Session, c: ApiClient, cfg: dict) -> list[str]:
     ids = cfg["device_ids"] or c.device_ids or []
     return ids or list(db.scalars(select(Device.id)))
@@ -136,15 +139,27 @@ def _device_ids(db: Session, c: ApiClient, cfg: dict) -> list[str]:
 
 def receiving_devices(db: Session, c: ApiClient, cfg: dict | None = None) -> list[Device]:
     cfg = cfg or config(c)
-    return [d for d in (db.get(Device, i) for i in _device_ids(db, c, cfg)) if d is not None and d.enabled]
+    return [d for d in (db.get(Device, i) for i in _device_ids(db, c, cfg) if i != BULK360)
+            if d is not None and d.enabled]
+
+
+def _numbers(db: Session, c: ApiClient, cfg: dict) -> list[dict]:
+    """The numbers this app's users text: its phones' SIMs, and Bulk360's 2-way number if ticked."""
+    from . import bulk360
+    from .service import is_online
+    out = [{"device_id": d.id, "number": d.sim_number, "label": d.label, "online": is_online(d)}
+           for d in receiving_devices(db, c, cfg) if d.sim_number]
+    if BULK360 in cfg["device_ids"]:
+        num, ready = bulk360.mo_number(), bool(bulk360.mo_token())
+        if num and ready:
+            out.append({"device_id": BULK360, "number": num, "label": "Bulk360 2-way", "online": True})
+    return out
 
 
 def view(db: Session, c: ApiClient) -> dict:
     """The settings as an app sees them, with the numbers its users text."""
-    from .service import is_online
     cfg = config(c)
-    numbers = [{"device_id": d.id, "number": d.sim_number, "label": d.label, "online": is_online(d)}
-               for d in receiving_devices(db, c, cfg) if d.sim_number]
+    numbers = _numbers(db, c, cfg)
     return {**{k: cfg[k] for k in DEFAULTS}, "available": enabled_globally(), "numbers": numbers,
             "reply_active": enabled_globally() and cfg["reply_enabled"] and bool(numbers),
             "inbound_active": enabled_globally() and cfg["inbound_enabled"] and bool(numbers)}
@@ -155,9 +170,10 @@ def start_inbound(db: Session, c: ApiClient, ttl_seconds: int | None = None) -> 
     cfg = config(c)
     if not enabled_globally() or not cfg["inbound_enabled"]:
         raise SmsOtpError(409, "OTP by SMS (inbound) is off for this app")
-    numbers = [d.sim_number for d in receiving_devices(db, c, cfg) if d.sim_number]
+    numbers = [n["number"] for n in _numbers(db, c, cfg)]
     if not numbers:
-        raise SmsOtpError(409, "no receiving phone has a SIM number set (console → Phones → Edit)")
+        raise SmsOtpError(409, "no receiving number: set a phone's SIM number (Phones → Edit) or Bulk360's "
+                               "2-way number (Bulk360 tab)")
     now = utcnow()
     ttl = max(60, min(ttl_seconds or cfg["ttl_seconds"], 3600))
     for _ in range(20):  # a code no live check of this app uses
@@ -177,8 +193,9 @@ def start_inbound(db: Session, c: ApiClient, ttl_seconds: int | None = None) -> 
 
 
 # --- an SMS a phone received ----------------------------------------------------------------------------
-def handle(db: Session, i: Inbound, d: Device) -> str | None:
-    """If this SMS is an OTP request for an app, deal with it and say what was done (None: not one)."""
+def handle(db: Session, i: Inbound, d: Device | None) -> str | None:
+    """If this SMS is an OTP request for an app, deal with it and say what was done (None: not one).
+    d is the phone that received it; None: Bulk360's 2-way number."""
     if not enabled_globally():
         return None
     words = re.findall(r"[A-Za-z0-9]+", (i.body or "").upper())
@@ -187,7 +204,7 @@ def handle(db: Session, i: Inbound, d: Device) -> str | None:
     now = utcnow()
     apps = [(c, config(c)) for c in db.scalars(select(ApiClient).where(ApiClient.active.is_(True)))]
     apps = [(c, cfg) for c, cfg in apps if cfg["keyword"] and (cfg["reply_enabled"] or cfg["inbound_enabled"])
-            and d.id in _device_ids(db, c, cfg)]
+            and (d.id if d is not None else BULK360) in _device_ids(db, c, cfg)]
     if not apps:
         return None
     # Inbound variant: a code of a live check (the keyword before it is optional).

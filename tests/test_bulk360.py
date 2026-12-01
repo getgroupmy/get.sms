@@ -199,3 +199,12 @@ def test_the_token_never_reaches_the_access_log():
     HideToken().filter(rec)
     line = rec.getMessage()
     assert DN_TOKEN not in line and "/bulk360/dn/***?msgid=1" in line
+
+
+def test_delivery_report_as_a_form_post(client, b360):
+    _, key = new_app(client, route="bulk360")
+    mid = _send(client, key)
+    bulk360.dispatch_once()
+    ref = _msg(mid).provider_ref
+    r = client.post(f"/bulk360/dn/{DN_TOKEN}", data={"msgid": ref, "status": "DELIVERED", "msisdn": "60123240066"})
+    assert r.json()["matched"] is True and _msg(mid).delivery == "delivered"
