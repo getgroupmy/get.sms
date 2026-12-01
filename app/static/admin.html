@@ -447,9 +447,19 @@ async function updatePhone(d) {
 function renamePhone(d) {
   const f = $("dlgForm");
   const name = h("input", { value: d.label || "", maxlength: 80 }), sim = h("input", { value: d.sim_number || "", maxlength: 32 });
-  f.replaceChildren(h("h2", {}, "Edit phone"), h("label", {}, "Name"), name, h("label", {}, "SIM number"), sim,
+  f.replaceChildren(h("h2", {}, "Edit phone"), h("label", {}, "Name"), name,
+    h("p", { class: "mute", style: "margin:4px 0 0" }, d.label_from_console
+      ? "Named here: the name typed in the app is ignored. Clear it to use the app's name again."
+      : "Follows the name typed in the app. Changing it here fixes it, until you clear it."),
+    h("label", {}, "SIM number"), sim,
     h("div", { class: "bar", style: "margin-top:12px" }, h("button", { class: "btn primary", value: "ok" }, "Save"), h("button", { class: "btn", value: "cancel" }, "Cancel")));
-  $("dlg").onclose = async () => { if ($("dlg").returnValue === "ok") await api(`/devices/${d.id}`, { method: "PATCH", body: { label: name.value, sim_number: sim.value } }).catch(e => notice("Not saved", h("p", {}, e.message))); loadPhones(); };
+  $("dlg").onclose = async () => {
+    if ($("dlg").returnValue !== "ok") return;
+    const body = { sim_number: sim.value };
+    if (name.value.trim() !== (d.label || "")) body.label = name.value;  // only a real rename fixes the name
+    await api(`/devices/${d.id}`, { method: "PATCH", body }).catch(e => notice("Not saved", h("p", {}, e.message)));
+    loadPhones();
+  };
   $("dlg").showModal();
 }
 async function removePhone(d) {

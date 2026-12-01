@@ -63,7 +63,8 @@ def overview(db: Session = Depends(get_db), ctx: Ctx = Depends(need("overview.vi
 def _device_out(d: Device) -> dict:
     return {"id": d.id, "label": d.label, "sim_number": d.sim_number, "app_version": d.app_version,
             "enabled": d.enabled, "online": service.is_online(d), "last_seen_at": iso(d.last_seen_at),
-            "paired_by": d.paired_by, "created_at": iso(d.created_at), "sent": d.sent_count,
+            "paired_by": d.paired_by, "label_from_console": d.label_from_console,
+            "created_at": iso(d.created_at), "sent": d.sent_count,
             "failed": d.failed_count, "received": d.received_count, "app_build": d.app_build,
             "update_available": service.app_update_for(d) is not None, "update_requested": d.update_requested}
 
@@ -96,7 +97,10 @@ def edit_device(device_id: str, body: DeviceEdit, db: Session = Depends(get_db),
     if d is None:
         raise HTTPException(404, "phone not found")
     if body.label is not None:
-        d.label = body.label.strip()[:80] or d.label
+        if body.label.strip():
+            d.label, d.label_from_console = body.label.strip()[:80], True
+        else:  # cleared: the phone's own name is used again from its next check-in
+            d.label_from_console = False
     if body.sim_number is not None:
         d.sim_number = body.sim_number.strip()[:32] or None
     if body.enabled is not None:

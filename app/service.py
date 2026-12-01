@@ -85,7 +85,10 @@ def pair(db: Session, code: str, install_id: str, label: str | None, sim_number:
         d = Device(id=crypto.new_id("dev"), install_id=install_id, key_hash=crypto.sha256_hex(key))
         db.add(d)
     d.key_hash = crypto.sha256_hex(key)
-    d.label = p.label or (label or "").strip()[:80] or d.label or "Gateway phone"
+    if p.label:  # named on the pairing code: the console's name
+        d.label, d.label_from_console = p.label, True
+    elif not d.label_from_console:
+        d.label = (label or "").strip()[:80] or d.label or "Gateway phone"
     d.sim_number = (sim_number or "").strip()[:32] or d.sim_number
     d.app_version = (app_version or "").strip()[:40] or None
     d.paired_by = p.created_by
@@ -117,7 +120,8 @@ def heartbeat(db: Session, d: Device, label: str | None, sim_number: str | None,
         if d.app_build is not None and app_build > d.app_build:
             audit(db, "system", "device.app_updated", d.id, f"build {d.app_build} -> {app_build}")
         d.app_build = app_build
-    if not d.label and label:
+    # The name typed in the app, unless the phone was named in the console.
+    if label and label.strip() and not d.label_from_console:
         d.label = label.strip()[:80]
     if sim_number and sim_number.strip():
         d.sim_number = sim_number.strip()[:32]

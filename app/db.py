@@ -78,6 +78,8 @@ class Device(Base):
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     install_id: Mapped[str] = mapped_column(String(200))  # the app install's own id
     label: Mapped[str | None] = mapped_column(String(80))
+    # Named in the console (or on the pairing code): the name the phone sends no longer changes it.
+    label_from_console: Mapped[bool] = mapped_column(Boolean, default=False)
     sim_number: Mapped[str | None] = mapped_column(String(32))
     app_version: Mapped[str | None] = mapped_column(String(40))
     app_build: Mapped[int | None] = mapped_column(Integer)  # the app's versionCode, for in-app updates
@@ -214,7 +216,8 @@ def init_db() -> None:
 
 # Columns added after a database was first made (create_all only makes missing tables).
 _ADDED_COLUMNS = {
-    "devices": {"app_build": "INTEGER", "update_requested": "BOOLEAN NOT NULL DEFAULT 0"},
+    "devices": {"app_build": "INTEGER", "update_requested": "BOOLEAN NOT NULL DEFAULT 0",
+                "label_from_console": "BOOLEAN NOT NULL DEFAULT 0"},
     "api_clients": {"sms_otp": "JSON"},
     "otps": {"source": "VARCHAR(20) NOT NULL DEFAULT 'api'"},
     "inbound": {"client_id": "VARCHAR(40)", "handled": "VARCHAR(120)"},
@@ -230,6 +233,10 @@ def _migrate(engine) -> None:  # noqa: ANN001
             for name, ddl in cols.items():
                 if name not in have:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                    if (table, name) == ("devices", "label_from_console"):
+                        # A phone already named (not the pairing placeholder) keeps its name.
+                        conn.execute(text("UPDATE devices SET label_from_console = 1 "
+                                          "WHERE label IS NOT NULL AND label <> 'Gateway phone'"))
 
 
 def after_commit(db: Session, fn) -> None:  # noqa: ANN001
