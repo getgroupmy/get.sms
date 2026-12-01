@@ -36,6 +36,11 @@ def _background() -> None:
 async def lifespan(_: FastAPI):
     get_settings()  # fail fast on bad configuration
     init_db()
+    try:
+        from . import system
+        system.note_startup()  # an update made from the terminal shows in the changelog too
+    except Exception:  # noqa: BLE001 - never block start-up on the change log
+        log.exception("could not record the running version")
     _stop.clear()
     threading.Thread(target=_background, daemon=True).start()
     yield
