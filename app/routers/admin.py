@@ -151,6 +151,7 @@ class ClientIn(BaseModel):
     sender_name: str | None = Field(None, max_length=40)
     daily_limit: int | None = Field(None, ge=1, le=1_000_000)
     route: Literal["phones", "bulk360", "fallback"] = "phones"
+    bulk360_account_id: str | None = Field(None, max_length=40, description="Pin its Bulk360 SMS to one account")
 
 
 class ClientEdit(BaseModel):
@@ -163,13 +164,15 @@ class ClientEdit(BaseModel):
     daily_limit: int | None = Field(None, ge=0, le=1_000_000, description="0 = no limit")
     active: bool | None = None
     route: Literal["phones", "bulk360", "fallback"] | None = None
+    bulk360_account_id: str | None = Field(None, max_length=40, description="Empty string: any account, in order")
 
 
 def _client_out(db: Session, c: ApiClient) -> dict:
     return {"id": c.id, "name": c.name, "key_prefix": c.key_prefix, "webhook_url": c.webhook_url,
             "device_ids": c.device_ids or [], "receive_inbound": c.receive_inbound, "sender_name": c.sender_name,
             "daily_limit": c.daily_limit, "sent_today": service.sent_today(db, c.id), "active": c.active,
-            "route": c.route or "phones", "created_by": c.created_by, "created_at": iso(c.created_at)}
+            "route": c.route or "phones", "bulk360_account_id": c.bulk360_account_id,
+            "created_by": c.created_by, "created_at": iso(c.created_at)}
 
 
 def _check_devices(db: Session, ids: list[str]) -> list[str]:
@@ -183,9 +186,17 @@ def _check_devices(db: Session, ids: list[str]) -> list[str]:
 
 
 def _check_route(route: str) -> str:
-    if route == "bulk360" and not service.get_settings().bulk360_enabled:
-        raise HTTPException(422, "route: Bulk360 is not set up on this server (SMS_BULK360_KEY and SMS_BULK360_SECRET)")
+    if route == "bulk360" and not bulk360.enabled():
+        raise HTTPException(422, "route: no Bulk360 account is set up (console → Bulk360)")
     return route
+
+
+def _check_b360_account(db: Session, acct_id: str | None) -> str | None:
+    if not acct_id:
+        return None
+    if acct_id not in {a.id for a in bulk360.accounts(db, enabled_only=False)}:
+        raise HTTPException(422, "bulk360_account_id: no such Bulk360 account")
+    return acct_id
 
 
 @router.get("/clients")
@@ -205,7 +216,8 @@ def create_client(body: ClientIn, db: Session = Depends(get_db), ctx: Ctx = Depe
                   key_prefix=key[:10], webhook_url=str(body.webhook_url) if body.webhook_url else None,
                   webhook_secret=secret, device_ids=_check_devices(db, body.device_ids),
                   receive_inbound=body.receive_inbound, sender_name=(body.sender_name or "").strip() or None,
-                  daily_limit=body.daily_limit, route=_check_route(body.route), created_by=ctx.owner_tag)
+                  daily_limit=body.daily_limit, route=_check_route(body.route),
+                  bulk360_account_id=_check_b360_account(db, body.bulk360_account_id), created_by=ctx.owner_tag)
     db.add(c)
     audit(db, ctx.actor, "client.created", c.id, c.name)
     db.flush()
@@ -238,6 +250,8 @@ def edit_client(client_id: str, body: ClientEdit, db: Session = Depends(get_db),
         c.active = body.active
     if body.route is not None:
         c.route = _check_route(body.route)
+    if body.bulk360_account_id is not None:
+        c.bulk360_account_id = _check_b360_account(db, body.bulk360_account_id)
     audit(db, ctx.actor, "client.edited", c.id, body.model_dump_json(exclude_none=True, exclude={"webhook_url"}))
     return _client_out(db, c) | ({"webhook_secret": secret} if secret else {})
 
@@ -556,15 +570,132 @@ def client_sms_otp_change(client_id: str, body: dict, db: Session = Depends(get_
 # --- Bulk360 --------------------------------------------------------------------------------------
 @router.get("/bulk360")
 def bulk360_status(ctx: Ctx = Depends(need("overview.view"))):
-    """Whether the paid route is set up, the last balance and the last account error. Owners also get
-    the delivery-report address to paste into Bulk360 (it holds a secret)."""
-    s = service.get_settings()
+    """Whether the paid route is set up, its accounts (never their secrets), balances and errors.
+    Those who manage Bulk360 also get the delivery-report address (it holds a secret)."""
     out = bulk360.status()
-    if ctx.can("system.update") and s.bulk360_dn_token:
-        out["delivery_report_url"] = f"{s.public_url.rstrip('/')}/bulk360/dn/{s.bulk360_dn_token}"
+    tok = bulk360.dn_token()
+    if ctx.can("bulk360.manage") and tok:
+        out["delivery_report_url"] = f"{service.get_settings().public_url.rstrip('/')}/bulk360/dn/{tok}"
+    out["can_manage"] = ctx.can("bulk360.manage")
     return out
 
 
+class Bulk360AccountIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    app_key: str = Field(min_length=4, max_length=120, description="APP_KEY from Bulk360's HTTP API")
+    app_secret: str = Field(min_length=4, max_length=200, description="APP_SECRET; never shown again")
+    enabled: bool = True
+
+
+class Bulk360AccountEdit(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=80)
+    app_key: str | None = Field(None, min_length=4, max_length=120)
+    app_secret: str | None = Field(None, min_length=4, max_length=200, description="Only to replace it")
+    enabled: bool | None = None
+
+
+def _b360_row(db: Session, acct_id: str):  # noqa: ANN202
+    from ..db import Bulk360Account
+    if acct_id == bulk360.ENV_ID:
+        raise HTTPException(409, "the .env account is changed in .env (SMS_BULK360_KEY / SMS_BULK360_SECRET)")
+    row = db.get(Bulk360Account, acct_id)
+    if row is None:
+        raise HTTPException(404, "no such Bulk360 account")
+    return row
+
+
+def _b360_out(db: Session, acct_id: str) -> dict:
+    return next(bulk360.account_view(a) for a in bulk360.accounts(db, enabled_only=False) if a.id == acct_id)
+
+
+@router.post("/bulk360/accounts", status_code=201)
+def bulk360_add(body: Bulk360AccountIn, db: Session = Depends(get_db), ctx: Ctx = Depends(need("bulk360.manage"))):
+    from ..db import Bulk360Account
+    key = body.app_key.strip()
+    if any(a.key == key for a in bulk360.accounts(db, enabled_only=False) if a.source != ".env"):
+        raise HTTPException(409, "app_key: this Bulk360 account is already added")
+    last = db.scalar(select(func.max(Bulk360Account.position))) or 0
+    row = Bulk360Account(id=crypto.new_id("b360"), name=body.name.strip(), app_key=key,
+                         app_secret=body.app_secret.strip(), enabled=body.enabled, position=last + 1,
+                         created_by=ctx.actor)
+    db.add(row)
+    db.flush()
+    audit(db, ctx.actor, "bulk360.account_added", row.id, f"{row.name} ({key[:6]}…)")
+    return _b360_out(db, row.id)
+
+
+@router.patch("/bulk360/accounts/{acct_id}")
+def bulk360_edit(acct_id: str, body: Bulk360AccountEdit, db: Session = Depends(get_db),
+                 ctx: Ctx = Depends(need("bulk360.manage"))):
+    row = _b360_row(db, acct_id)
+    changed = []
+    if body.name is not None:
+        row.name = body.name.strip()
+        changed.append("name")
+    if body.app_key is not None:
+        row.app_key = body.app_key.strip()
+        changed.append("key")
+    if body.app_secret is not None:
+        row.app_secret = body.app_secret.strip()
+        changed.append("secret")
+    if body.enabled is not None:
+        row.enabled = body.enabled
+        changed.append("enabled" if body.enabled else "disabled")
+        bulk360.wake()
+    audit(db, ctx.actor, "bulk360.account_edited", row.id, ", ".join(changed))
+    db.flush()
+    return _b360_out(db, row.id)
+
+
+@router.delete("/bulk360/accounts/{acct_id}", status_code=204)
+def bulk360_delete(acct_id: str, db: Session = Depends(get_db), ctx: Ctx = Depends(need("bulk360.manage"))):
+    row = _b360_row(db, acct_id)
+    for c in db.scalars(select(ApiClient).where(ApiClient.bulk360_account_id == acct_id)):
+        c.bulk360_account_id = None  # its apps use any account again
+    audit(db, ctx.actor, "bulk360.account_removed", row.id, row.name)
+    db.delete(row)
+
+
+class Bulk360Order(BaseModel):
+    ids: list[str] = Field(max_length=50)
+
+
+@router.post("/bulk360/order")
+def bulk360_order(body: Bulk360Order, db: Session = Depends(get_db), ctx: Ctx = Depends(need("bulk360.manage"))):
+    """The order accounts are tried in (the .env account, if any, always comes first)."""
+    from ..db import Bulk360Account
+    rows = {r.id: r for r in db.scalars(select(Bulk360Account))}
+    ids = [i for i in body.ids if i in rows]
+    for n, i in enumerate(ids + [i for i in rows if i not in ids], start=1):
+        rows[i].position = n
+    audit(db, ctx.actor, "bulk360.order_changed", detail=", ".join(rows[i].name for i in ids))
+    db.flush()
+    return bulk360.status()
+
+
+@router.post("/bulk360/accounts/{acct_id}/balance")
+def bulk360_account_balance(acct_id: str, db: Session = Depends(get_db), _: Ctx = Depends(need("clients.manage"))):
+    acct = next((a for a in bulk360.accounts(db, enabled_only=False) if a.id == acct_id), None)
+    if acct is None:
+        raise HTTPException(404, "no such Bulk360 account")
+    return bulk360.balance(acct)
+
+
 @router.post("/bulk360/balance")
-def bulk360_balance(_: Ctx = Depends(need("clients.manage"))):
-    return bulk360.balance()
+def bulk360_balance(db: Session = Depends(get_db), _: Ctx = Depends(need("clients.manage"))):
+    """Every switched-on account's balance, asked now."""
+    return {"accounts": [bulk360.balance(a) for a in bulk360.accounts(db)]}
+
+
+@router.post("/bulk360/delivery-address")
+def bulk360_new_delivery_address(db: Session = Depends(get_db), ctx: Ctx = Depends(need("bulk360.manage"))):
+    """Makes (or replaces) the secret delivery-report address. Paste the new one into Bulk360."""
+    from ..db import Setting
+    if service.get_settings().bulk360_dn_token:
+        raise HTTPException(409, "the address is set in .env (SMS_BULK360_DN_TOKEN); change it there")
+    row = db.get(Setting, "bulk360_dn_token") or Setting(key="bulk360_dn_token")
+    row.value = secrets.token_hex(24)
+    db.add(row)
+    audit(db, ctx.actor, "bulk360.delivery_address_changed")
+    db.flush()
+    return {"delivery_report_url": f"{service.get_settings().public_url.rstrip('/')}/bulk360/dn/{row.value}"}

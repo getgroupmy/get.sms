@@ -13,7 +13,6 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 
 from .. import bulk360
-from ..config import get_settings
 from ..db import session_scope
 
 router = APIRouter(tags=["bulk360"])
@@ -44,7 +43,7 @@ def _handle(p: dict) -> bool:
 
 @router.api_route("/bulk360/dn/{token}", methods=["GET", "POST"], include_in_schema=False)
 async def delivery_report(token: str, request: Request):
-    want = get_settings().bulk360_dn_token
+    want = await run_in_threadpool(bulk360.dn_token)
     if not want or not secrets.compare_digest(token.encode(), want.encode()):
         raise HTTPException(404, "Not Found")
     params: dict = {k: str(v) for k, v in request.query_params.items()}
