@@ -324,12 +324,20 @@ Set up in the console's **Bulk360** tab (owners and admins):
 
 1. In Bulk360: **Configurations → HTTP API**, turn the API on and **Create Connection** (APP_KEY and
    APP_SECRET). **Configurations → Whitelist IPs**: add the server's outgoing IP
-   (`curl ifconfig.me` on the server). Without it every send is refused with 403.
+   (`curl -4 ifconfig.me` on the server: Bulk360 has no IPv6, so it sees the IPv4 address). Without
+   it every send is refused with 403 ("Message API not enabled, requested IP not whitelisted").
 2. **Bulk360 tab → Add an account**: name, APP_KEY and APP_SECRET. The secret is stored encrypted and
    never shown again. The balance is checked at once. Add as many accounts as you like.
 3. **Delivery reports → Make the address**, and paste it into Bulk360's **Delivery Notification Hook**
    for every account. Or set `SMS_BULK360_DN_TOKEN` in `.env` (`openssl rand -hex 24`).
-4. Set an app to **Bulk360** or **Phones, then Bulk360** under **Apps → Edit**. Optionally tie it to one
+4. Only with Bulk360's 2-way messaging: **Incoming messages (2-way) → Make the address**, paste it into
+   Bulk360's **Incoming Message Hook**, and save the 2-way number. Or set `SMS_BULK360_MO_TOKEN`.
+   SMS sent to that number show in the Inbox (phone column: Bulk360), go to apps that take received SMS
+   (`sms.received`, with `provider: "bulk360"` and `sim_number` the 2-way number), and can be OTP by SMS
+   requests for apps that tick **Bulk360 2-way number** under **Apps → OTP by SMS**. Bulk360 does not
+   publish the hook's fields, so get.sms reads the usual names; if one arrives it cannot read, the audit
+   trail records `bulk360.incoming_unrecognised` with the field names (never the values).
+5. Set an app to **Bulk360** or **Phones, then Bulk360** under **Apps → Edit**. Optionally tie it to one
    account (e.g. to bill one app to its own account).
 
 Accounts are tried from the top of the list (↑/↓ to reorder; **Turn off** to skip one). If an account

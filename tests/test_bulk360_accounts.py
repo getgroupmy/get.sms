@@ -24,13 +24,16 @@ class FakeBulk360:
         return _Resp(body)
 
     def get(self, url, params=None, timeout=None):  # noqa: ANN001
-        return _Resp({"code": 200, "balance": "42.50", "currency": "MYR"})
+        return _Resp({"status": "success", "description": {"currency": "MYR", "balance": "42.50",
+                                                             "country": "MYS", "credits": 531}})
 
 
 class _Resp:
     def __init__(self, body):
+        import json
         self.status_code = 200
         self._body = body
+        self.text = json.dumps(body)
 
     def json(self):
         return self._body
@@ -181,3 +184,16 @@ def test_only_owners_and_admins_manage(client, fake):
                        ).status_code == 403
     client.post("/admin/session/logout")
     client.cookies.clear()
+
+
+def test_balance_answers_as_bulk360_documents_them():
+    answer = '{"status": "success", "description": {"currency": "MYR", "balance": "935.0378"}}'
+    ok, err = bulk360.read_balance(200, answer)
+    assert ok == {"balance": "935.0378", "currency": "MYR", "credits": None} and err is None
+    # Bulk360's own example is not valid JSON: the balance is still read.
+    ok, _ = bulk360.read_balance(200, '{"status": success, "description": {"currency": "MYR", "balance": "935.0378",}}')
+    assert ok["balance"] == "935.0378" and ok["currency"] == "MYR"
+    none, err = bulk360.read_balance(200, '{"status": 401, "description": "Invalid Username or password"}')
+    assert none is None and err.startswith("Bulk360 401: Invalid Username or password") and "wrong" in err
+    none, err = bulk360.read_balance(200, '{"status": 403, "description": "Message API not enabled"}')
+    assert "whitelist" in err

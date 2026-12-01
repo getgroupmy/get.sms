@@ -60,7 +60,8 @@ def message_out(m: Message, with_body: bool = False) -> dict:
 
 def inbound_out(i: Inbound) -> dict:
     return {"id": i.id, "from": i.from_phone, "body": i.body, "device_id": i.device_id,
-            "received_at": iso(i.received_at), "created_at": iso(i.created_at), "handled": i.handled}
+            "received_at": iso(i.received_at), "created_at": iso(i.created_at), "handled": i.handled,
+            "provider": i.provider or "phone", "to_number": i.to_number}
 
 
 def _queue(db: Session, client: ApiClient, body: SendSms) -> Message:

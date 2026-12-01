@@ -67,6 +67,9 @@ class Settings(BaseSettings):
     # The secret last part of the delivery-report address Bulk360 calls:
     # {public_url}/bulk360/dn/{bulk360_dn_token}. Empty: delivery reports are refused.
     bulk360_dn_token: str = ""
+    # Incoming SMS (Bulk360 2-way): Bulk360 calls {public_url}/bulk360/mo/{this}. Empty: the one
+    # made in the console's Bulk360 tab (or none).
+    bulk360_mo_token: str = ""
     bulk360_url: str = "https://sms.360.my/gw/bulk360/v3_0/send.php"
     bulk360_balance_url: str = "https://sms.360.my/api/balance/v3_0/getBalance"
     # Route "fallback": a queued SMS no phone has taken after this many seconds goes by Bulk360
@@ -77,11 +80,11 @@ class Settings(BaseSettings):
     def bulk360_enabled(self) -> bool:
         return bool(self.bulk360_key.strip() and self.bulk360_secret.strip())
 
-    @field_validator("bulk360_dn_token")
+    @field_validator("bulk360_dn_token", "bulk360_mo_token")
     @classmethod
     def _dn_token_strong(cls, v: str) -> str:
         if v and len(v) < 24:
-            raise ValueError("SMS_BULK360_DN_TOKEN must be at least 24 characters (or empty)")
+            raise ValueError("SMS_BULK360_DN_TOKEN and SMS_BULK360_MO_TOKEN must be at least 24 characters (or empty)")
         return v
 
     @field_validator("admin_token")

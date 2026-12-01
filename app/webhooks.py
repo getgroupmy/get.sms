@@ -53,7 +53,8 @@ def inbound_payload(i: Inbound) -> dict:
         "from": i.from_phone,
         "body": i.body,
         "device_id": i.device_id,
-        "sim_number": i.device.sim_number if i.device else None,
+        "sim_number": i.device.sim_number if i.device else i.to_number,
+        "provider": i.provider or "phone",
         "received_at": iso(i.received_at),
     }
 

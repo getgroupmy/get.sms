@@ -272,6 +272,23 @@ def to_bulk360(db: Session, m: Message) -> bool:
     return True
 
 
+def receive_external(db: Session, provider: str, sender: str, body: str, received_at: datetime | None,
+                     to_number: str | None = None, ref: str | None = None) -> Inbound | None:
+    """An SMS a provider's number received (Bulk360 2-way). None: already had it (same ref)."""
+    ref = (ref or "").strip()[:80] or None
+    if ref and db.scalar(select(Inbound.id).where(Inbound.provider == provider, Inbound.provider_ref == ref)):
+        return None
+    i = Inbound(id=crypto.new_id("in"), from_phone=(sender or "?").strip()[:32], body=(body or "")[:1600],
+                received_at=received_at or utcnow(), provider=provider, provider_ref=ref,
+                to_number=(to_number or "").strip()[:32] or None)
+    db.add(i)
+    db.flush()
+    from . import smsotp
+    if smsotp.handle(db, i, None) is None:
+        webhooks.inbound_event(i, inbound_clients(db, provider))
+    return i
+
+
 def receive(db: Session, d: Device, sender: str, body: str, received_at: datetime | None) -> Inbound:
     """An SMS this phone received (get.ride's gateway_receive_sms)."""
     now = utcnow()
@@ -288,7 +305,11 @@ def receive(db: Session, d: Device, sender: str, body: str, received_at: datetim
 
 
 def inbound_clients(db: Session, device_id: str) -> list[ApiClient]:
+    """Apps that take received SMS from this phone, or (device_id "bulk360") from Bulk360's 2-way
+    number: those that send through Bulk360 or use any phone."""
     clients = db.scalars(select(ApiClient).where(ApiClient.active.is_(True), ApiClient.receive_inbound.is_(True)))
+    if device_id == "bulk360":
+        return [c for c in clients if not c.device_ids or c.route in ("bulk360", "fallback")]
     return [c for c in clients if not c.device_ids or device_id in c.device_ids]
 
 
