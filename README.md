@@ -21,7 +21,8 @@ a Cloudflare tunnel to a `*.getcdn.link` hostname).
 | **Priority** | OTP first, then transactional and support, then marketing |
 | **Limits** | Per-app daily limit; one OTP per number every 30 s; messages expire if no phone sent them in time |
 | **Privacy** | Message text encrypted at rest (AES-256-GCM), erased 30 days after it is finished; API keys, device keys and pairing codes stored as hashes only |
-| **Console** | Overview, Phones (pair, pause, remove), Apps (keys, webhooks, phones, limits), Messages (search, cancel, retry), Inbox, Send, Users and roles, Audit |
+| **Console** | Overview, Phones (pair, pause, remove), Apps (keys, webhooks, phones, limits), Messages (search, cancel, retry), Inbox, Send, Users and roles, Audit, Changelog |
+| **Updates** | Changelog tab: every version the server has run, and for owners a one-tap update (pull, install, check the new version starts, roll back if not, restart), as in get.ekyc |
 
 ## How it works
 
@@ -52,6 +53,65 @@ your app ──POST /v1/messages──▶ get.sms ◀──claim / report / rece
 
 ## Quick start
 
+Two ways to run it: **natively on the Mac mini** (how `sms.getcdn.link` runs today, next to
+get.ekyc and get.ocr) or **with Docker** (Synology NAS, or any machine with Docker).
+
+### On the Mac mini (native, no Docker)
+
+`sms.getcdn.link` is served by the Mac mini's existing `getride-ekyc` Cloudflare tunnel, which
+sends it to `http://localhost:8510` (`ekyc.getcdn.link` → 8080 and `ocr.getcdn.link` → 8090 share
+that tunnel; 8100 is taken by GET.route). Once:
+
+```bash
+git clone https://github.com/getgroupmy/get.sms.git ~/get.sms
+```
+
+```bash
+~/get.sms/scripts/install_macos.sh
+```
+
+The script asks for your Mac password once and then:
+- installs Python 3.12 with Homebrew if needed, and get.sms's packages in `.venv`;
+- creates `.env`, making `SMS_ADMIN_TOKEN` and `SMS_STORAGE_KEY` on the Mac without showing
+  them. It never replaces secrets already there.
+- installs get.sms as a startup service (`/Library/LaunchDaemons/link.getcdn.sms.plist`), like
+  get.ekyc's: it starts at boot before anyone logs in, runs as you, and restarts if it stops;
+- checks that it answers.
+
+Run it again at any time; it is safe. `scripts/install_macos.sh --uninstall` removes the service
+and keeps `.env` and `data/`.
+
+Then:
+
+1. **Back up `SMS_STORAGE_KEY`** from `~/get.sms/.env` to your password manager. Without it the
+   stored message text cannot be read.
+2. Open `https://sms.getcdn.link/admin` and choose **Use the admin token instead**. The token is
+   shown on the Mac with `grep ^SMS_ADMIN_TOKEN ~/get.sms/.env`. Create your owner user under
+   **Users**, then sign in with it.
+
+**Updating:** use **Changelog → Check for updates → Update now** in the console (owners). Or,
+from the terminal:
+
+```bash
+cd ~/get.sms && git pull && .venv/bin/pip install -r requirements.txt && sudo launchctl kickstart -k system/link.getcdn.sms
+```
+
+Either way, the Changelog tab records what changed.
+
+| | |
+|---|---|
+| Logs | `~/get.sms/data/getsms.log` |
+| Status | `sudo launchctl print system/link.getcdn.sms \| grep -E "state\|last exit"` |
+| Restart | `sudo launchctl kickstart -k system/link.getcdn.sms` |
+| Another port | Set `SMS_PORT` in `.env`, point the tunnel's `sms.getcdn.link` route at it, run the script again |
+
+If `https://sms.getcdn.link` shows Cloudflare **502**, get.sms is not answering on its port: check
+the log. A 502 with a log that says `SMS_ADMIN_TOKEN must be at least 24 characters` means `.env`
+has no secrets, and running the script again fills them in. A JSON error that is not get.sms's
+(e.g. `X-Route-Key`) means another program has the port.
+
+### With Docker
+
 ```bash
 cp .env.example .env
 ```
@@ -74,9 +134,10 @@ Open `http://localhost:8090/admin`, choose **Use the admin token instead**, and 
 console user (an **owner**) under **Users**. Sign in with it from then on; the token stays as a
 fallback. Then pair a phone under **Phones** and link an app under **Apps**.
 
-### On the GET Synology, at sms.getcdn.link
+### On the GET Synology (instead of the Mac mini)
 
-The same pattern as get.ekyc (`ekyc.getcdn.link`) on the same NAS:
+Only one machine can serve `sms.getcdn.link`. To move it to the NAS, remove the
+`sms.getcdn.link` route from the Mac's `getride-ekyc` tunnel first, then:
 
 1. In File Station create `docker/sms` on volume1. Make the data folder over SSH and hand it to the
    container's user (uid 10001):
@@ -101,7 +162,9 @@ reachable from the internet (apps and phones call them). Put `/admin*` behind Cl
 WAF rule if you want the console reachable only by your team; it has its own sign-in either way
 (scrypt passwords, lock-out after repeated failures, `SameSite=Strict` session cookie).
 
-**Mac mini**: install Docker Desktop or OrbStack, run the same commands, and enable "start at login".
+**Docker on a Mac** also works (OrbStack or Docker Desktop, with "start at login"). The Mac mini
+runs get.sms natively instead (above), so its tunnel points at `localhost:8510`, not at the
+compose service.
 
 ## Gateway phones
 
@@ -161,8 +224,8 @@ must keep working when the NAS is off, so keep a fallback for sign-in codes.
 
 | Role | Can |
 |---|---|
-| owner | Everything, including console users |
-| admin | Everything except console users |
+| owner | Everything, including console users and updates |
+| admin | Everything except console users and updates |
 | operator | Phones and the queue (cancel, retry, send); no API keys, no message text |
 | developer | Their own apps, keys and those apps' messages |
 | auditor | Read only, including the audit trail; no message text |
@@ -196,4 +259,6 @@ The gateway app: `cd gateway && flutter test` (see [`gateway/README.md`](gateway
 | `app/routers/gateway.py` | The phones' API (`/gateway`) |
 | `app/routers/admin.py`, `session.py` | The console's API and sign-in |
 | `app/static/admin.html`, `guide.html` | The console and the integration guide |
+| `app/system.py` | Version, one-tap update and the changelog |
+| `scripts/install_macos.sh` | Native install on a Mac as a startup service |
 | `gateway/` | The Android Gateway app (Flutter + Kotlin) |

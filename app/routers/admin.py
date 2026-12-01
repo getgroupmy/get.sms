@@ -401,3 +401,37 @@ def audit_log(limit: int = 200, db: Session = Depends(get_db), _: Ctx = Depends(
     return {"chain": verify_audit_chain(db),
             "entries": [{"id": a.id, "at": iso(a.at), "actor": a.actor, "action": a.action, "target": a.target,
                          "detail": a.detail} for a in rows]}
+
+
+# --- version, one-tap update, change log (as get.ekyc) -------------------------------------
+@router.get("/system")
+def system_status(_: Ctx = Depends(need("system.update"))):
+    from .. import system
+    try:
+        return system.check()
+    except system.UpdateError as exc:
+        return {**system.version(), "updatable": False, "reason": str(exc)[:300], "waiting": []}
+
+
+@router.post("/system/update")
+def system_update(db: Session = Depends(get_db), ctx: Ctx = Depends(need("system.update"))):
+    from .. import system
+    try:
+        out = system.update()
+    except system.UpdateError as exc:
+        system.record({"status": "failed", "how": "console", "by": ctx.username or "token",
+                       "from": system.version().get("commit"), "to": None, "error": str(exc)[:1000], "changes": []})
+        audit(None, ctx.actor, "system.update_failed", detail=str(exc)[:300])
+        raise HTTPException(409, str(exc)) from exc
+    system.record({"status": "updated", "how": "console", "by": ctx.username or "token",
+                   "from": out["from"], "to": out["to"], "changes": out["applied"], "steps": out["steps"]})
+    audit(db, ctx.actor, "system.updated", detail=f"{out['from']} -> {out['to']}")
+    system.restart_soon()
+    return {**out, "restarting": True}
+
+
+@router.get("/changelog")
+def change_log(_: str = Depends(require_admin)):
+    """Every signed-in user may read what changed; only owners update."""
+    from .. import system
+    return {"current": system.version(), "entries": system.changelog()}

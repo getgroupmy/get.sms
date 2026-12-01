@@ -22,12 +22,14 @@ PERMISSIONS = {
     "inbox.view": "See SMS the phones received",
     "audit.view": "Check the audit trail",
     "admins.manage": "Create console users and set their roles",
+    "system.update": "Update get.sms to the latest version",
 }
 
 _ALL = set(PERMISSIONS)
 ROLES: dict[str, dict] = {
-    "owner": {"perms": _ALL, "scope": "all", "label": "Owner: everything, including console users"},
-    "admin": {"perms": _ALL - {"admins.manage"}, "scope": "all", "label": "Admin: everything except console users"},
+    "owner": {"perms": _ALL, "scope": "all", "label": "Owner: everything, including console users and updates"},
+    "admin": {"perms": _ALL - {"admins.manage", "system.update"}, "scope": "all",
+              "label": "Admin: everything except console users and updates"},
     "operator": {"perms": {"overview.view", "devices.view", "devices.manage", "clients.view", "messages.view",
                            "messages.send", "messages.manage", "inbox.view"},
                  "scope": "all", "label": "Operator: phones and the queue; no API keys, no message text"},
