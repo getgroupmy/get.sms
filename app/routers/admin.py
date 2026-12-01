@@ -1,0 +1,403 @@
+"""The console's API (/admin/api): phones, apps, the message log, inbox, users, audit."""
+from __future__ import annotations
+
+import re
+import secrets
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field, HttpUrl
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from .. import crypto, phones, service
+from ..auth import hash_password, need, new_api_key, require_admin
+from ..db import (
+    AdminUser,
+    ApiClient,
+    AuditLog,
+    Device,
+    Inbound,
+    Message,
+    audit,
+    get_db,
+    iso,
+    utcnow,
+    verify_audit_chain,
+)
+from ..permissions import PERMISSIONS, ROLES, Ctx
+from .messages import inbound_out, message_out
+
+router = APIRouter(prefix="/admin/api", tags=["console"], dependencies=[Depends(require_admin)])
+
+
+# --- scope: which apps (and their messages) this user may see ---------------------------------
+def _own_client_ids(db: Session, ctx: Ctx) -> set[str] | None:
+    """None = every app; otherwise the ids of apps this user created."""
+    if ctx.sees_all:
+        return None
+    return set(db.scalars(select(ApiClient.id).where(ApiClient.created_by == ctx.owner_tag)))
+
+
+def _client_for(db: Session, ctx: Ctx, cid: str) -> ApiClient:
+    c = db.get(ApiClient, cid)
+    if c is None or (not ctx.sees_all and c.created_by != ctx.owner_tag):
+        raise HTTPException(404, "app not found")
+    return c
+
+
+def _message_for(db: Session, ctx: Ctx, mid: str) -> Message:
+    m = db.get(Message, mid)
+    ids = _own_client_ids(db, ctx)
+    if m is None or (ids is not None and m.client_id not in ids and m.created_by != ctx.actor):
+        raise HTTPException(404, "message not found")
+    return m
+
+
+# --- overview -----------------------------------------------------------------------------------
+@router.get("/overview")
+def overview(db: Session = Depends(get_db), ctx: Ctx = Depends(need("overview.view"))):
+    return service.stats(db, _own_client_ids(db, ctx)) | {"public_url": service.get_settings().public_url}
+
+
+# --- phones -------------------------------------------------------------------------------------
+def _device_out(d: Device) -> dict:
+    return {"id": d.id, "label": d.label, "sim_number": d.sim_number, "app_version": d.app_version,
+            "enabled": d.enabled, "online": service.is_online(d), "last_seen_at": iso(d.last_seen_at),
+            "paired_by": d.paired_by, "created_at": iso(d.created_at), "sent": d.sent_count,
+            "failed": d.failed_count, "received": d.received_count}
+
+
+@router.get("/devices")
+def devices(db: Session = Depends(get_db), _: Ctx = Depends(need("devices.view"))):
+    return {"devices": [_device_out(d) for d in db.scalars(select(Device).order_by(Device.created_at))]}
+
+
+class PairCode(BaseModel):
+    label: str | None = Field(None, max_length=80)
+
+
+@router.post("/devices/pair-code")
+def pair_code(body: PairCode, db: Session = Depends(get_db), ctx: Ctx = Depends(need("devices.manage"))):
+    """A code to type into the gateway app, good for a few minutes."""
+    return service.new_pairing_code(db, ctx.owner_tag, body.label) | {"server": service.get_settings().public_url}
+
+
+class DeviceEdit(BaseModel):
+    label: str | None = Field(None, max_length=80)
+    sim_number: str | None = Field(None, max_length=32)
+    enabled: bool | None = None
+
+
+@router.patch("/devices/{device_id}")
+def edit_device(device_id: str, body: DeviceEdit, db: Session = Depends(get_db),
+                ctx: Ctx = Depends(need("devices.manage"))):
+    d = db.get(Device, device_id)
+    if d is None:
+        raise HTTPException(404, "phone not found")
+    if body.label is not None:
+        d.label = body.label.strip()[:80] or d.label
+    if body.sim_number is not None:
+        d.sim_number = body.sim_number.strip()[:32] or None
+    if body.enabled is not None:
+        d.enabled = body.enabled
+    audit(db, ctx.actor, "device.edited", d.id, body.model_dump_json(exclude_none=True))
+    return _device_out(d)
+
+
+@router.delete("/devices/{device_id}", status_code=204)
+def remove_device(device_id: str, db: Session = Depends(get_db), ctx: Ctx = Depends(need("devices.manage"))):
+    """Unpairs the phone: its key stops working at once. Its SMS in hand go back to the queue."""
+    d = db.get(Device, device_id)
+    if d is None:
+        raise HTTPException(404, "phone not found")
+    for m in db.scalars(select(Message).where(Message.device_id == d.id, Message.status == "sending")):
+        m.status, m.device_id, m.claimed_at = "queued", None, None
+    for c in db.scalars(select(ApiClient)):
+        if d.id in (c.device_ids or []):
+            c.device_ids = [x for x in c.device_ids if x != d.id]
+    audit(db, ctx.actor, "device.removed", d.id, d.label)
+    db.delete(d)
+
+
+# --- apps -------------------------------------------------------------------------------------
+class ClientIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    webhook_url: HttpUrl | None = None
+    device_ids: list[str] = Field(default_factory=list, max_length=20)
+    receive_inbound: bool = False
+    sender_name: str | None = Field(None, max_length=40)
+    daily_limit: int | None = Field(None, ge=1, le=1_000_000)
+
+
+class ClientEdit(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=120)
+    webhook_url: HttpUrl | None = None
+    clear_webhook: bool = False
+    device_ids: list[str] | None = Field(None, max_length=20)
+    receive_inbound: bool | None = None
+    sender_name: str | None = Field(None, max_length=40)
+    daily_limit: int | None = Field(None, ge=0, le=1_000_000, description="0 = no limit")
+    active: bool | None = None
+
+
+def _client_out(db: Session, c: ApiClient) -> dict:
+    return {"id": c.id, "name": c.name, "key_prefix": c.key_prefix, "webhook_url": c.webhook_url,
+            "device_ids": c.device_ids or [], "receive_inbound": c.receive_inbound, "sender_name": c.sender_name,
+            "daily_limit": c.daily_limit, "sent_today": service.sent_today(db, c.id), "active": c.active,
+            "created_by": c.created_by, "created_at": iso(c.created_at)}
+
+
+def _check_devices(db: Session, ids: list[str]) -> list[str]:
+    out = []
+    for i in ids:
+        if db.get(Device, i) is None:
+            raise HTTPException(422, f"device_ids: no phone {i}")
+        if i not in out:
+            out.append(i)
+    return out
+
+
+@router.get("/clients")
+def clients(db: Session = Depends(get_db), ctx: Ctx = Depends(need("clients.view"))):
+    q = select(ApiClient).order_by(ApiClient.created_at)
+    ids = _own_client_ids(db, ctx)
+    if ids is not None:
+        q = q.where(ApiClient.id.in_(ids or {""}))
+    return {"clients": [_client_out(db, c) for c in db.scalars(q)]}
+
+
+@router.post("/clients", status_code=201)
+def create_client(body: ClientIn, db: Session = Depends(get_db), ctx: Ctx = Depends(need("clients.manage"))):
+    key = new_api_key()
+    secret = "whsec_" + secrets.token_urlsafe(32) if body.webhook_url else None
+    c = ApiClient(id=crypto.new_id("app"), name=body.name.strip(), key_hash=crypto.sha256_hex(key),
+                  key_prefix=key[:10], webhook_url=str(body.webhook_url) if body.webhook_url else None,
+                  webhook_secret=secret, device_ids=_check_devices(db, body.device_ids),
+                  receive_inbound=body.receive_inbound, sender_name=(body.sender_name or "").strip() or None,
+                  daily_limit=body.daily_limit, created_by=ctx.owner_tag)
+    db.add(c)
+    audit(db, ctx.actor, "client.created", c.id, c.name)
+    db.flush()
+    # The API key and webhook secret are shown exactly once.
+    return _client_out(db, c) | {"api_key": key, "webhook_secret": secret}
+
+
+@router.patch("/clients/{client_id}")
+def edit_client(client_id: str, body: ClientEdit, db: Session = Depends(get_db),
+                ctx: Ctx = Depends(need("clients.manage"))):
+    c = _client_for(db, ctx, client_id)
+    secret = None
+    if body.name is not None:
+        c.name = body.name.strip()
+    if body.clear_webhook:
+        c.webhook_url, c.webhook_secret = None, None
+    elif body.webhook_url is not None:
+        c.webhook_url = str(body.webhook_url)
+        if not c.webhook_secret:
+            secret = c.webhook_secret = "whsec_" + secrets.token_urlsafe(32)
+    if body.device_ids is not None:
+        c.device_ids = _check_devices(db, body.device_ids)
+    if body.receive_inbound is not None:
+        c.receive_inbound = body.receive_inbound
+    if body.sender_name is not None:
+        c.sender_name = body.sender_name.strip() or None
+    if body.daily_limit is not None:
+        c.daily_limit = body.daily_limit or None
+    if body.active is not None:
+        c.active = body.active
+    audit(db, ctx.actor, "client.edited", c.id, body.model_dump_json(exclude_none=True, exclude={"webhook_url"}))
+    return _client_out(db, c) | ({"webhook_secret": secret} if secret else {})
+
+
+@router.post("/clients/{client_id}/rotate-key")
+def rotate_key(client_id: str, db: Session = Depends(get_db), ctx: Ctx = Depends(need("clients.manage"))):
+    """A new API key; the old one stops working at once."""
+    c = _client_for(db, ctx, client_id)
+    key = new_api_key()
+    c.key_hash, c.key_prefix = crypto.sha256_hex(key), key[:10]
+    audit(db, ctx.actor, "client.key_rotated", c.id)
+    return _client_out(db, c) | {"api_key": key}
+
+
+@router.post("/clients/{client_id}/rotate-webhook-secret")
+def rotate_secret(client_id: str, db: Session = Depends(get_db), ctx: Ctx = Depends(need("clients.manage"))):
+    c = _client_for(db, ctx, client_id)
+    if not c.webhook_url:
+        raise HTTPException(409, "this app has no webhook")
+    c.webhook_secret = "whsec_" + secrets.token_urlsafe(32)
+    audit(db, ctx.actor, "client.webhook_secret_rotated", c.id)
+    return _client_out(db, c) | {"webhook_secret": c.webhook_secret}
+
+
+@router.delete("/clients/{client_id}", status_code=204)
+def delete_client(client_id: str, db: Session = Depends(get_db), ctx: Ctx = Depends(need("clients.manage"))):
+    """Deletes the app and cancels what it still has queued; its sent log stays, unlinked."""
+    c = _client_for(db, ctx, client_id)
+    for m in db.scalars(select(Message).where(Message.client_id == c.id, Message.status == "queued")):
+        m.status, m.finished_at, m.error = "cancelled", utcnow(), "app deleted"
+    audit(db, ctx.actor, "client.deleted", c.id, c.name)
+    db.delete(c)
+
+
+# --- messages -----------------------------------------------------------------------------------
+@router.get("/messages")
+def messages(status: str | None = None, client_id: str | None = None, q: str | None = None, limit: int = 100,
+             offset: int = 0, db: Session = Depends(get_db), ctx: Ctx = Depends(need("messages.view"))):
+    query = select(Message)
+    ids = _own_client_ids(db, ctx)
+    if ids is not None:
+        query = query.where(or_(Message.client_id.in_(ids or {""}), Message.created_by == ctx.actor))
+    if status:
+        query = query.where(Message.status == status)
+    if client_id:
+        query = query.where(Message.client_id == client_id)
+    if q:
+        like = f"%{q.strip()}%"
+        query = query.where(or_(Message.to_phone.like(like), Message.external_ref.like(like), Message.id == q.strip()))
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.scalars(query.order_by(Message.created_at.desc()).offset(max(offset, 0)).limit(max(1, min(limit, 500))))
+    names = dict(db.execute(select(ApiClient.id, ApiClient.name)).all())
+    labels = dict(db.execute(select(Device.id, Device.label)).all())
+    out = []
+    for m in rows:
+        row = message_out(m, with_body=ctx.can("messages.body"))
+        if row.get("body") and m.channel == "otp":
+            row["body"] = re.sub(r"\d", "•", row["body"])  # nobody reads a sign-in code, as get.ride
+        row["app"] = names.get(m.client_id) if m.client_id else "console"
+        row["device"] = labels.get(m.device_id) if m.device_id else None
+        if not ctx.can("messages.body"):
+            row["to"] = phones.mask(m.to_phone) if not ctx.can("messages.manage") else m.to_phone
+        out.append(row)
+    return {"total": total, "messages": out}
+
+
+class ConsoleSend(BaseModel):
+    to: str = Field(max_length=40)
+    body: str = Field(max_length=1600)
+    device_id: str | None = Field(None, max_length=40)
+    client_id: str | None = Field(None, max_length=40, description="Send as this app (its phones and limit)")
+
+
+@router.post("/messages", status_code=202)
+def console_send(body: ConsoleSend, db: Session = Depends(get_db), ctx: Ctx = Depends(need("messages.send"))):
+    client = _client_for(db, ctx, body.client_id) if body.client_id else None
+    try:
+        m = service.enqueue(db, client=client, actor=ctx.actor, to=body.to, body=body.body, channel="console",
+                            device_id=body.device_id, priority=1)
+    except service.QueueError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    audit(db, ctx.actor, "message.sent_from_console", m.id, phones.mask(m.to_phone))
+    db.flush()
+    return message_out(m)
+
+
+@router.post("/messages/{message_id}/cancel")
+def cancel(message_id: str, db: Session = Depends(get_db), ctx: Ctx = Depends(need("messages.manage"))):
+    m = _message_for(db, ctx, message_id)
+    if not service.cancel(db, m, ctx.actor):
+        raise HTTPException(409, f"already {m.status}")
+    return message_out(m)
+
+
+@router.post("/messages/{message_id}/retry")
+def retry(message_id: str, db: Session = Depends(get_db), ctx: Ctx = Depends(need("messages.manage"))):
+    m = _message_for(db, ctx, message_id)
+    if not service.retry(db, m, ctx.actor):
+        raise HTTPException(409, "only a failed or expired message whose text is still kept can be retried")
+    return message_out(m)
+
+
+# --- inbox ----------------------------------------------------------------------------------------
+@router.get("/inbox")
+def inbox(limit: int = 100, offset: int = 0, db: Session = Depends(get_db), ctx: Ctx = Depends(need("inbox.view"))):
+    labels = dict(db.execute(select(Device.id, Device.label)).all())
+    rows = db.scalars(select(Inbound).order_by(Inbound.created_at.desc()).offset(max(offset, 0))
+                      .limit(max(1, min(limit, 500))))
+    out = []
+    for i in rows:
+        row = inbound_out(i) | {"device": labels.get(i.device_id)}
+        if not ctx.can("messages.body"):
+            row["body"] = None
+        out.append(row)
+    return {"messages": out}
+
+
+# --- console users ------------------------------------------------------------------------------
+class UserIn(BaseModel):
+    username: str = Field(min_length=2, max_length=60, pattern=r"^[A-Za-z0-9._-]+$")
+    password: str = Field(min_length=10, max_length=200)
+    role: str = "operator"
+
+
+class UserEdit(BaseModel):
+    role: str | None = None
+    password: str | None = Field(None, min_length=10, max_length=200)
+
+
+@router.get("/roles")
+def roles(_: str = Depends(require_admin)):
+    return {"roles": {k: {"label": v["label"], "permissions": sorted(v["perms"]), "scope": v["scope"]}
+                      for k, v in ROLES.items()}, "permissions": PERMISSIONS}
+
+
+@router.get("/users")
+def users(db: Session = Depends(get_db), _: Ctx = Depends(need("admins.manage"))):
+    return {"users": [{"username": u.username, "role": u.role, "created_at": iso(u.created_at),
+                       "last_login_at": iso(u.last_login_at)}
+                      for u in db.scalars(select(AdminUser).order_by(AdminUser.created_at))]}
+
+
+@router.post("/users", status_code=201)
+def create_user(body: UserIn, db: Session = Depends(get_db), ctx: Ctx = Depends(need("admins.manage"))):
+    name = body.username.strip().lower()
+    if body.role not in ROLES:
+        raise HTTPException(422, f"role must be one of {', '.join(ROLES)}")
+    if db.get(AdminUser, name) is not None:
+        raise HTTPException(409, "that username is taken")
+    db.add(AdminUser(username=name, password_hash=hash_password(body.password), role=body.role))
+    audit(db, ctx.actor, "admin.user_created", detail=f"{name} as {body.role}")
+    return {"username": name, "role": body.role}
+
+
+def _owners_left(db: Session, without: str) -> int:
+    return db.scalar(select(func.count()).select_from(AdminUser)
+                     .where(AdminUser.role == "owner", AdminUser.username != without)) or 0
+
+
+@router.patch("/users/{username}")
+def edit_user(username: str, body: UserEdit, db: Session = Depends(get_db),
+              ctx: Ctx = Depends(need("admins.manage"))):
+    u = db.get(AdminUser, username.lower())
+    if u is None:
+        raise HTTPException(404, "no such user")
+    if body.role is not None:
+        if body.role not in ROLES:
+            raise HTTPException(422, f"role must be one of {', '.join(ROLES)}")
+        if u.role == "owner" and body.role != "owner" and not _owners_left(db, u.username):
+            raise HTTPException(409, "keep at least one owner")
+        u.role = body.role
+    if body.password is not None:
+        u.password_hash = hash_password(body.password)
+    audit(db, ctx.actor, "admin.user_edited", detail=f"{u.username}: role {u.role}"
+          + (", password reset" if body.password else ""))
+    return {"username": u.username, "role": u.role}
+
+
+@router.delete("/users/{username}", status_code=204)
+def delete_user(username: str, db: Session = Depends(get_db), ctx: Ctx = Depends(need("admins.manage"))):
+    u = db.get(AdminUser, username.lower())
+    if u is None:
+        raise HTTPException(404, "no such user")
+    if u.role == "owner" and not _owners_left(db, u.username):
+        raise HTTPException(409, "keep at least one owner")
+    audit(db, ctx.actor, "admin.user_deleted", detail=u.username)
+    db.delete(u)
+
+
+# --- audit ------------------------------------------------------------------------------------------
+@router.get("/audit")
+def audit_log(limit: int = 200, db: Session = Depends(get_db), _: Ctx = Depends(need("audit.view"))):
+    rows = db.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(max(1, min(limit, 1000))))
+    return {"chain": verify_audit_chain(db),
+            "entries": [{"id": a.id, "at": iso(a.at), "actor": a.actor, "action": a.action, "target": a.target,
+                         "detail": a.detail} for a in rows]}

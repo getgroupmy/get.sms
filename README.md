@@ -1,0 +1,199 @@
+# get.sms
+
+A self-hosted SMS gateway for **get.ride** and any other app, over one REST API.
+Android phones with ordinary SIMs send and receive the SMS; get.sms queues them, routes them to
+phones, retries, tells your apps what happened by signed webhook, and gives you an admin console
+at **`https://sms.getcdn.link/admin`**. No SMS provider, no per-message fees beyond your SIM's own.
+
+It is GET.ride's gateway made standalone: the Android app and the queue are ported from
+`getgroupmy/get.ride` (`gateway/` and migrations `0120`, `0190`, `0236`), and the server follows
+`getgroupmy/get.ekyc` (FastAPI and SQLite in one Docker container, API clients with keys,
+signed webhooks, a console with sign-in sessions and roles, a hash-chained audit trail, `/guide`,
+a Cloudflare tunnel to a `*.getcdn.link` hostname).
+
+| | |
+|---|---|
+| **Send** | `POST /v1/messages` (or `/batch`, up to 100). Numbers are normalised (`012-345 6789` → `+60123456789`); long texts are split into parts on the phone |
+| **OTP** | `POST /v1/otp` sends a code, `POST /v1/otp/verify` checks it. Only a keyed hash of the code is stored; codes are hidden in the console log |
+| **Receive** | SMS the phones receive reach the apps that take them (`sms.received` webhook, `GET /v1/inbox`) |
+| **Routing** | Each app picks its phones (or any phone). Several phones share the load and cover for each other |
+| **Reliability** | A failed SMS goes back to the queue for any of the app's phones, up to 3 tries. A phone that dies mid-send has its SMS taken again after 5 minutes. A received SMS leaves the phone only once the server has it |
+| **Priority** | OTP first, then transactional and support, then marketing |
+| **Limits** | Per-app daily limit; one OTP per number every 30 s; messages expire if no phone sent them in time |
+| **Privacy** | Message text encrypted at rest (AES-256-GCM), erased 30 days after it is finished; API keys, device keys and pairing codes stored as hashes only |
+| **Console** | Overview, Phones (pair, pause, remove), Apps (keys, webhooks, phones, limits), Messages (search, cancel, retry), Inbox, Send, Users and roles, Audit |
+
+## How it works
+
+This is how get.ride's gateway works, kept as it is:
+
+1. **Pairing.** An admin gets an 8-character code in the console (**Phones → Get a pairing code**,
+   valid 10 minutes). The Gateway app sends it to `POST /gateway/pair` and gets a device key of its
+   own (only its hash is stored). The phone never signs in; removing it in the console unpairs it.
+2. **The loop** (`gateway/lib/src/engine.dart`). The phone sends a heartbeat every minute, and every
+   5 s while busy (easing to 15 s when quiet) it hands over received SMS (`/gateway/receive`),
+   claims the SMS routed to it (`/gateway/claim`), sends each from the chosen SIM and reports it
+   (`/gateway/report`). Nothing pushes to the phone, so the quiet wait is also the longest an OTP
+   waits. A failed call backs off (5 s doubling to 2 min); an unpaired key stops the gateway with
+   the reason.
+3. **On the phone** (`gateway/android/.../*.kt`). `SmsSender` sends multipart SMS and waits for the
+   radio's answer for every part. `SmsReceiver` stores every incoming SMS on disk (`InboxStore`)
+   even while the app is closed. A foreground service with a wake lock keeps it running with the
+   screen off; a watchdog brings it back after a reboot, an update or the app being swiped away.
+4. **On the server** (`app/service.py`). Claiming hands each SMS to one phone (queued SMS of the
+   apps that phone carries, highest priority first). A report marks it sent, or puts it back in the
+   queue until it has been tried `SMS_MAX_ATTEMPTS` times. Final states go to the app's webhook
+   after the database commits.
+
+```
+your app ──POST /v1/messages──▶ get.sms ◀──claim / report / receive (HTTPS, device key)── Android phone + SIM ──SMS──▶ people
+          ◀── signed webhooks ──         (queue, routing, retries, console)
+```
+
+## Quick start
+
+```bash
+cp .env.example .env
+```
+
+Put two secrets in `.env`:
+
+```bash
+openssl rand -hex 32      # SMS_ADMIN_TOKEN
+```
+
+```bash
+openssl rand -base64 32   # SMS_STORAGE_KEY
+```
+
+```bash
+docker compose up -d --build
+```
+
+Open `http://localhost:8090/admin`, choose **Use the admin token instead**, and create the first
+console user (an **owner**) under **Users**. Sign in with it from then on; the token stays as a
+fallback. Then pair a phone under **Phones** and link an app under **Apps**.
+
+### On the GET Synology, at sms.getcdn.link
+
+The same pattern as get.ekyc (`ekyc.getcdn.link`) on the same NAS:
+
+1. In File Station create `docker/sms` on volume1. Make the data folder over SSH and hand it to the
+   container's user (uid 10001):
+
+   ```bash
+   cd /volume1/docker/sms && mkdir -p data && sudo chown 10001 data && chmod 700 data
+   ```
+
+2. Copy this repository's files into `/volume1/docker/sms`. Copy `.env.example` to `.env` there and
+   fill in `SMS_ADMIN_TOKEN`, `SMS_STORAGE_KEY`, `SMS_DATA_PATH=/volume1/docker/sms/data` and
+   `TUNNEL_TOKEN`. Type the secrets on the NAS; never send them through chat, email or git.
+   **Back up `SMS_STORAGE_KEY` separately**: without it the stored message text cannot be read.
+3. In Cloudflare Zero Trust, create a tunnel (for example `getsms`) and add the public hostname
+   `sms.getcdn.link` with service **HTTP** `sms:8080`. Copy its token into `TUNNEL_TOKEN`.
+4. Over SSH: `docker compose --profile tunnel up -d --build` (Container Manager's Project screen
+   does not pass `--profile`).
+5. Check `https://sms.getcdn.link/health`. It returns `"status": "ok"` once a phone is online
+   (`"no_phone_online"` before).
+
+No router port is opened and Cloudflare provides HTTPS. The `/v1/*` and `/gateway/*` paths must stay
+reachable from the internet (apps and phones call them). Put `/admin*` behind Cloudflare Access or a
+WAF rule if you want the console reachable only by your team; it has its own sign-in either way
+(scrypt passwords, lock-out after repeated failures, `SameSite=Strict` session cookie).
+
+**Mac mini**: install Docker Desktop or OrbStack, run the same commands, and enable "start at login".
+
+## Gateway phones
+
+The app is in [`gateway/`](gateway/README.md). Every push to `main` builds it and, with a release key
+in the repository's secrets, publishes it as the `gateway-latest` release:
+`https://github.com/getgroupmy/get.sms/releases/download/gateway-latest/getsms-gateway.apk`.
+
+1. Install the APK on an Android 8+ phone with a SIM (allow "install unknown apps" once).
+2. Type the pairing code from **Phones**. The server field is `https://sms.getcdn.link` unless you
+   change it (plain `http://` is accepted only for a LAN address, for testing).
+3. Allow SMS, phone and notifications, and **unrestricted battery use**, or Android pauses the
+   gateway while the screen is off.
+4. On a dual-SIM phone choose the sending SIM; type the SIM's number and a name.
+5. Turn the gateway on. In **Apps**, tick this phone for the apps it should carry (or leave none
+   ticked so an app uses any phone).
+
+It is its own app, not part of any store app, because Google Play only lets the default SMS app send
+SMS in the background. Carriers cap how many SMS a SIM may send; spread bulk sending over several
+phones and SIMs.
+
+## Linking an app
+
+Full walk-through with curl, Node/Deno, Python, PHP and a Supabase edge function: **`/guide`**
+(`https://sms.getcdn.link/guide`). Interactive API reference: **`/docs`**.
+
+```bash
+curl -X POST https://sms.getcdn.link/v1/messages \
+  -H "X-API-Key: sk_…" -H "Content-Type: application/json" \
+  -d '{"to": "+60123456789", "body": "Your driver Ali is 2 minutes away.", "external_ref": "booking-1042"}'
+```
+
+| Call | What it does |
+|---|---|
+| `POST /v1/messages` | Queue one SMS: `to`, `body`, optional `channel` (`otp`, `transactional`, `support`, `marketing`), `external_ref`, `ttl_minutes`, `device_id` |
+| `POST /v1/messages/batch` | Up to 100, all or nothing |
+| `GET /v1/messages/{id}`, `GET /v1/messages` | Status: `queued`, `sending`, `sent`, `failed`, `expired`, `cancelled` |
+| `DELETE /v1/messages/{id}` | Cancel one no phone has taken |
+| `POST /v1/otp`, `POST /v1/otp/verify`, `GET /v1/otp/{id}` | One-time codes |
+| `GET /v1/inbox` | SMS the app's phones received (when the app takes them) |
+| `GET /v1/devices`, `GET /v1/me` | The app's phones and whether they are online; its limit and use today |
+
+Webhooks: `message.sent`, `message.failed`, `message.expired`, `message.cancelled`, `sms.received`,
+signed `X-GetSMS-Signature: sha256=HMAC(secret, timestamp + "." + body)` with `X-GetSMS-Timestamp`,
+retried after 5 s, 30 s and 2 min. Message events never include the text.
+
+### get.ride
+
+get.ride today queues SMS in its own `sms_outbox` (Supabase) for its own gateway phone. To move a
+channel onto get.sms without changing the app: create an app here for get.ride, keep its key in the
+edge functions' secrets (`GETSMS_KEY`), and where get.ride queues an SMS for the gateway, call
+`POST /v1/messages` instead (the guide has the edge-function code). OTP can stay get.ride's own
+(send its text with `channel: "otp"`) or use `/v1/otp`. That change is get.ride work and has not
+been made in that repository. As with get.ekyc, get.ride's rule from `docs/NAS.md` applies: the app
+must keep working when the NAS is off, so keep a fallback for sign-in codes.
+
+## Console roles
+
+| Role | Can |
+|---|---|
+| owner | Everything, including console users |
+| admin | Everything except console users |
+| operator | Phones and the queue (cancel, retry, send); no API keys, no message text |
+| developer | Their own apps, keys and those apps' messages |
+| auditor | Read only, including the audit trail; no message text |
+
+## Configuration
+
+All settings are `SMS_*` environment variables; see [`.env.example`](.env.example). The important ones:
+`SMS_DEFAULT_COUNTRY_CODE` (60), `SMS_MAX_ATTEMPTS` (3), `SMS_DEFAULT_TTL_MINUTES` (60),
+`SMS_POLL_MAX_SECONDS` (15), `SMS_RETENTION_DAYS` (30), `SMS_OTP_TTL_SECONDS` (300).
+
+## Development
+
+```bash
+python -m venv .venv && . .venv/bin/activate && pip install -r requirements-dev.txt
+```
+
+```bash
+pytest -q && ruff check app tests
+```
+
+```bash
+SMS_ADMIN_TOKEN=dev-admin-token-0123456789abcdef SMS_STORAGE_KEY=$(openssl rand -base64 32) SMS_DATA_DIR=./data uvicorn app.main:app --reload --port 8090
+```
+
+The gateway app: `cd gateway && flutter test` (see [`gateway/README.md`](gateway/README.md)).
+
+| Path | |
+|---|---|
+| `app/service.py` | The queue: pairing, claim, report, receive, OTP, housekeeping |
+| `app/routers/messages.py` | The apps' API (`/v1`) |
+| `app/routers/gateway.py` | The phones' API (`/gateway`) |
+| `app/routers/admin.py`, `session.py` | The console's API and sign-in |
+| `app/static/admin.html`, `guide.html` | The console and the integration guide |
+| `gateway/` | The Android Gateway app (Flutter + Kotlin) |

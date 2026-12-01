@@ -1,0 +1,115 @@
+name: Gateway app
+
+# The get.sms Gateway (gateway/): an Android app that sends and receives SMS
+# for linked apps from a phone's SIM. Checked on every change to it; on the
+# default branch the APK is built with the release key and published as the
+# "gateway-latest" release, to install on gateway phones.
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["gateway/**", ".github/workflows/gateway.yml"]
+  pull_request:
+    paths: ["gateway/**", ".github/workflows/gateway.yml"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.7
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+  apk:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.7
+          cache: true
+      - run: flutter pub get
+
+      # Published builds carry the release key, so each one installs over the
+      # last (Android refuses an update signed with another key). Without the
+      # secrets (and on pull requests) the APK uses the debug key and is not
+      # published.
+      - name: Signing key
+        id: sign
+        if: github.event_name != 'pull_request'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+            echo "No release key in this repository's secrets: building with the debug key, not publishing."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Outside the checkout, so it is never one `git add -A` from being committed.
+          store="$RUNNER_TEMP/upload.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$store"
+          cat > android/key.properties <<PROPS
+          storeFile=$store
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          PROPS
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - run: flutter build apk --release
+
+      - name: Name the APK
+        id: apk
+        run: |
+          set -euo pipefail
+          # One fixed name, so the download link never changes.
+          out="getsms-gateway.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$out"
+          echo "file=gateway/$out" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: getsms-gateway-apk
+          path: ${{ steps.apk.outputs.file }}
+
+      - name: Publish as gateway-latest
+        if: >-
+          steps.sign.outputs.signed == 'true' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: .
+        run: |
+          set -euo pipefail
+          gh release delete gateway-latest --cleanup-tag --yes || true
+          version=$(grep -m1 '^version:' gateway/pubspec.yaml | awk '{print $2}')
+          gh release create gateway-latest "${{ steps.apk.outputs.file }}" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "get.sms Gateway $version" \
+            --notes "Install on each gateway phone (Android). Built from ${GITHUB_SHA::7}. Pair it with a code from the get.sms console → Phones, allow SMS, then turn the gateway on."
