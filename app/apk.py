@@ -62,14 +62,15 @@ def _check(tmp: Path) -> None:
         raise ApkError("not an Android app (no AndroidManifest.xml or code)")
 
 
-def _install(tmp: Path, source: str, by: str | None) -> dict:
+def _install(tmp: Path, source: str, by: str | None, extra: dict | None = None) -> dict:
+    """extra: what the APK was built from (commit, gateway tree, run), when known."""
     _check(tmp)
     h = hashlib.sha256()
     with tmp.open("rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     meta = {"sha256": h.hexdigest(), "source": source, "by": by,
-            "uploaded_at": datetime.now(UTC).isoformat(timespec="seconds")}
+            "uploaded_at": datetime.now(UTC).isoformat(timespec="seconds"), **(extra or {})}
     os.replace(tmp, path())  # atomic: a phone downloading meanwhile gets the old or the new file whole
     (_dir() / "apk.json").write_text(json.dumps(meta))
     return info() or {}

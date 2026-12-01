@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     public_url: str = "https://sms.getcdn.link"
     # Where "Fetch from GitHub" gets the Gateway APK (Phones → Gateway app); empty: upload only.
     apk_source_url: str = "https://github.com/getgroupmy/get.sms/releases/download/gateway-latest/getsms-gateway.apk"
+    # Changelog → Build new APK: GitHub Actions builds the Gateway app; get.sms downloads the result.
+    # A fine-grained token for this repository with Actions: read and write. Empty: no builds.
+    github_token: str = ""
+    github_repo: str = "getgroupmy/get.sms"
+    apk_workflow: str = "gateway.yml"
     cors_origins: str = ""  # comma separated; empty = no CORS
 
     @field_validator("admin_token")

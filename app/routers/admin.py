@@ -478,3 +478,24 @@ def apk_delete(ctx: Ctx = Depends(need("system.update"))):
     from .. import apk
     apk.remove()
     audit(None, ctx.actor, "apk.removed")
+
+
+# --- Changelog → Gateway app: is the APK up to date with the app code; build a new one ----------
+@router.get("/apk/build")
+def apk_build_status(_: str = Depends(require_admin)):
+    from .. import apkbuild
+    try:
+        return apkbuild.status()
+    except Exception as exc:  # noqa: BLE001 - git trouble must not break the page
+        return {"needs_build": None, "reason": str(exc)[:300], "changes": [], "build": None}
+
+
+@router.post("/apk/build")
+def apk_build_start(ctx: Ctx = Depends(need("system.update"))):
+    from .. import apkbuild
+    try:
+        st = apkbuild.start(ctx.username or "token")
+    except apkbuild.BuildError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    audit(None, ctx.actor, "apk.build_started")
+    return st
