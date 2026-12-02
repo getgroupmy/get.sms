@@ -20,7 +20,7 @@ def test_otp_send_and_verify(client):
     o = o.json()
     assert "code" not in o
     code, body = _code_from_phone(client, phone, o["message_id"])
-    assert body.startswith("Your GET.ride code is ")
+    assert body.startswith("RM0 GET.ride: Your GET.ride code is ")
     wrong = client.post("/v1/otp/verify", json={"id": o["id"], "code": "000000" if code != "000000" else "111111"},
                         headers=key).json()
     assert wrong["valid"] is False and wrong["reason"] == "wrong_code"
@@ -112,6 +112,9 @@ def test_developer_sees_only_own_apps(client):
 
 def test_console_send_and_log(client):
     r = client.post("/admin/api/messages", json={"to": "+60123000105", "body": "test from console"}, headers=ADMIN)
+    assert r.status_code == 422 and "brand" in r.json()["detail"]
+    r = client.post("/admin/api/messages", json={"to": "+60123000105", "body": "test from console",
+                                                 "brand_name": "GET"}, headers=ADMIN)
     assert r.status_code == 202
     log = client.get("/admin/api/messages", params={"q": "+60123000105"}, headers=ADMIN).json()
     assert log["total"] == 1 and log["messages"][0]["app"] == "console"

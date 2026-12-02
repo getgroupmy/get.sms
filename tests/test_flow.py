@@ -41,8 +41,8 @@ def test_send_claim_report(client):
 
     jobs = client.post("/gateway/claim", json={"limit": 10}, headers=phone).json()
     job = next(j for j in jobs if j["id"] == msg["id"])
-    assert job == {"id": msg["id"], "channel": "transactional", "to_phone": "+60123456789", "body": "Hello",
-                   "attempts": 1}
+    assert job == {"id": msg["id"], "channel": "transactional", "to_phone": "+60123456789",
+                   "body": "RM0 GET.ride: Hello", "attempts": 1}
     assert client.get(f"/v1/messages/{msg['id']}", headers=key).json()["status"] == "sending"
     # Claimed once: a second ask does not hand it out again.
     assert all(j["id"] != msg["id"] for j in client.post("/gateway/claim", json={}, headers=phone).json())

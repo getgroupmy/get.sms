@@ -163,7 +163,7 @@ def sent_today(db: Session, client_id: str) -> int:
 
 def enqueue(db: Session, *, client: ApiClient | None, actor: str, to: str, body: str, channel: str = "transactional",
             external_ref: str | None = None, ttl_minutes: int | None = None, device_id: str | None = None,
-            priority: int | None = None, route: str | None = None) -> Message:
+            priority: int | None = None, route: str | None = None, brand: str | None = None) -> Message:
     s = get_settings()
     try:
         number = phones.normalize(to, s.default_country_code)
@@ -189,19 +189,31 @@ def enqueue(db: Session, *, client: ApiClient | None, actor: str, to: str, body:
     from . import bulk360
     if route == "bulk360" and not bulk360.enabled():
         raise QueueError(503, "route: Bulk360 is not set up on this server (SMS_BULK360_KEY and SMS_BULK360_SECRET)")
+    # Phones send "RM0 <brand>: <text>" to Malaysian numbers (Bulk360 adds its own), so an app needs a brand.
+    brand = brand or (client.brand_name if client is not None else None)
+    if route != "bulk360" and phones.needs_brand(number) and not brand:
+        raise QueueError(422, ("this app has no brand name: SMS from the phones to Malaysian numbers must start "
+                               "with RM0 and the brand (console: Apps → Edit → Brand name)") if client is not None
+                         else "brand_name: SMS from the phones to Malaysian numbers start with RM0 and a brand name")
     ttl = ttl_minutes if ttl_minutes and ttl_minutes > 0 else s.default_ttl_minutes
     now = utcnow()
     m = Message(id=crypto.new_id("msg"), client=client, client_id=client.id if client else None,
                 external_ref=(external_ref or None) and external_ref[:200], channel=channel,
                 priority=priority if priority is not None else CHANNEL_PRIORITY.get(channel, 5),
-                to_phone=number, body=body, segments=phones.segments(body), status="queued",
-                pin_device_id=device_id, route=route, created_by=actor, created_at=now,
+                to_phone=number, body=body, status="queued",
+                segments=phones.segments(body if route == "bulk360" else phones.branded(number, brand, body)),
+                pin_device_id=device_id, route=route, brand=brand, created_by=actor, created_at=now,
                 expires_at=now + timedelta(minutes=min(ttl, 7 * 24 * 60)))
     db.add(m)
     if route == "bulk360":
         from . import bulk360
         after_commit(db, bulk360.wake)  # no 3 s wait for an OTP
     return m
+
+
+def phone_text(m: Message) -> str:
+    """The text a phone sends: with "RM0 <brand>: " in front for Malaysian numbers."""
+    return phones.branded(m.to_phone, m.brand, m.body or "")
 
 
 def claim(db: Session, d: Device, limit: int | None = None) -> list[Message]:
