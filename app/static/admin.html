@@ -47,6 +47,7 @@
   .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .bar > input, .bar > select { width:auto; flex:1 1 160px; }
   .mono { font-family:ui-monospace,monospace; word-break:break-all; }
+  .preview { margin-top:6px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--bg); white-space:pre-wrap; }
   .nowrap { white-space:nowrap; }
   .acts { white-space:nowrap; } .acts .btn + .btn { margin-left:6px; }
   .hide { display:none !important; }
@@ -144,6 +145,7 @@
       <div class="grid">
         <div><label>Name</label><input id="anName" placeholder="get.ride" maxlength="120"></div>
         <div><label>Webhook URL (optional)</label><input id="anHook" placeholder="https://app.example.com/hooks/sms"></div>
+        <div><label>Brand name (SMS from the phones start “RM0 Brand:”)</label><input id="anBrand" placeholder="GET.ride" maxlength="20"></div>
         <div><label>Name in OTP texts (optional)</label><input id="anSender" placeholder="GET.ride" maxlength="40"></div>
         <div><label>Daily limit (optional)</label><input id="anLimit" type="number" min="1" placeholder="no limit"></div>
         <div><label>Sends by</label><select id="anRoute"></select></div>
@@ -181,7 +183,8 @@
       <div class="grid">
         <div><label>To</label><input id="sTo" placeholder="+60123456789 or 012-345 6789"></div>
         <div><label>From phone</label><select id="sDev"><option value="">Any online phone</option></select></div>
-        <div><label>As app (its phones and limit)</label><select id="sApp"><option value="">Console</option></select></div>
+        <div><label>As app (its phones, limit and brand)</label><select id="sApp"><option value="">Console</option></select></div>
+        <div id="sBrandBox"><label>Brand name (after RM0, for Malaysian numbers)</label><input id="sBrand" maxlength="20" placeholder="e.g. GET"></div>
       </div>
       <label>Text <span id="sCount" class="mute"></span></label><textarea id="sBody" maxlength="1600"></textarea>
       <div class="bar" style="margin-top:12px"><button class="btn primary" id="sGo">Queue it</button></div>
@@ -643,10 +646,12 @@ async function loadApps() {
   routeOptions($("anRoute"), "phones");
   appsCache = (await api("/clients")).clients;
   const manage = may("clients.manage");
-  tbl($("apps"), ["App", "Key", "Sends by", "Phones", "Inbound", "Today", "Webhook", ""], appsCache.map(c => h("tr", {},
+  tbl($("apps"), ["App", "Key", "Sends by", "Branding (phones)", "Phones", "Inbound", "Today", "Webhook", ""], appsCache.map(c => h("tr", {},
     h("td", {}, h("div", {}, c.name, " ", c.active ? "" : pill("revoked", "failed")), h("div", { class: "mute mono" }, c.id)),
     h("td", { class: "mono nowrap" }, c.key_prefix + "…"),
     h("td", { class: "nowrap" }, ROUTES[c.route] || c.route),
+    h("td", { class: "nowrap" }, c.brand_name ? h("span", { class: "mono" }, `RM0 ${c.brand_name}:`)
+      : c.route === "bulk360" ? h("span", { class: "mute" }, "Bulk360 adds its own") : pill("needed", "failed")),
     h("td", {}, c.device_ids.length ? c.device_ids.map(devName).join(", ") : h("span", { class: "mute" }, "any")),
     h("td", {}, c.receive_inbound ? "yes" : "no"),
     h("td", { class: "nowrap" }, c.sent_today + (c.daily_limit ? ` / ${c.daily_limit}` : "")),
@@ -662,9 +667,9 @@ $("anCreate").onclick = async () => {
   showErr($("anErr"));
   try {
     const r = await api("/clients", { method: "POST", body: { name: $("anName").value.trim(), webhook_url: $("anHook").value.trim() || null,
-      sender_name: $("anSender").value.trim() || null, daily_limit: +$("anLimit").value || null,
+      sender_name: $("anSender").value.trim() || null, brand_name: $("anBrand").value.trim() || null, daily_limit: +$("anLimit").value || null,
       device_ids: picked($("anDevices")), receive_inbound: $("anInbound").checked, route: $("anRoute").value } });
-    ["anName", "anHook", "anSender", "anLimit"].forEach(i => $(i).value = ""); $("anInbound").checked = false;
+    ["anName", "anHook", "anBrand", "anSender", "anLimit"].forEach(i => $(i).value = ""); $("anInbound").checked = false;
     await loadApps();
     showSecrets(`${r.name} is linked`, r);
   } catch (e) { showErr($("anErr"), e); }
@@ -672,14 +677,21 @@ $("anCreate").onclick = async () => {
 function editApp(c) {
   const f = $("dlgForm");
   const name = h("input", { value: c.name, maxlength: 120 }), hook = h("input", { value: c.webhook_url || "", placeholder: "none" });
+  const brand = h("input", { value: c.brand_name || "", maxlength: 20, placeholder: "e.g. GET.ride", style: "max-width:260px" });
+  const preview = h("div", { class: "preview" });
+  const showPreview = () => preview.textContent = `RM0 ${brand.value.trim() || "…"}: Your ${(sender.value.trim() || name.value.trim() || "app")} code is 547849. It expires in 5 minutes. Do not share it.`;
   const sender = h("input", { value: c.sender_name || "", maxlength: 40 }), limit = h("input", { type: "number", min: 0, value: c.daily_limit || "" });
   const inbound = h("input", { type: "checkbox", checked: c.receive_inbound }), active = h("input", { type: "checkbox", checked: c.active });
   const devs = h("div", { class: "bar" }); devicePicker(devs, c.device_ids);
+  [brand, sender, name].forEach(i => i.addEventListener("input", showPreview)); showPreview();
   const route = h("select", {}); routeOptions(route, c.route);
   const acct = h("select", {}, h("option", { value: "" }, "Any, from the top of the Bulk360 tab"),
     ...(b360.accounts || []).map(a => h("option", { value: a.id, selected: a.id === c.bulk360_account_id }, a.name + (a.enabled ? "" : " (off)"))));
   const err = h("div", { class: "err" });
   f.replaceChildren(h("h2", {}, "Edit " + c.name), h("label", {}, "Name"), name, h("label", {}, "Webhook URL (empty: none)"), hook,
+    h("label", {}, "Brand name (needed to send to Malaysian numbers through the phones)"), brand,
+    h("div", { class: "mute", style: "margin-top:4px" }, "SMS the phones send to +60 numbers start with RM0, this name and a colon, as Malaysian rules require. Bulk360 adds its own, so its SMS are left as they are."),
+    h("label", {}, "Preview"), preview,
     h("label", {}, "Name in OTP texts"), sender, h("label", {}, "Daily limit (0: none)"), limit, h("label", {}, "Sends by"), route,
     ...((b360.accounts || []).length ? [h("label", {}, "Bulk360 account"), acct] : []),
     h("label", {}, "Phones (none ticked: any phone)"), devs,
@@ -688,7 +700,7 @@ function editApp(c) {
     h("div", { class: "bar", style: "margin-top:12px" }, h("button", { class: "btn primary", value: "ok", onclick: async ev => {
       ev.preventDefault();
       try {
-        const body = { name: name.value.trim(), sender_name: sender.value, daily_limit: +limit.value || 0, device_ids: picked(devs),
+        const body = { name: name.value.trim(), sender_name: sender.value, brand_name: brand.value.trim(), daily_limit: +limit.value || 0, device_ids: picked(devs),
                        receive_inbound: inbound.checked, active: active.checked, route: route.value,
                        ...((b360.accounts || []).length ? { bulk360_account_id: acct.value } : {}) };
         if (hook.value.trim()) body.webhook_url = hook.value.trim(); else body.clear_webhook = true;
@@ -815,13 +827,18 @@ async function loadSend() {
   $("sDev").replaceChildren(h("option", { value: "" }, "Any online phone"), ...devicesCache.map(d => h("option", { value: d.id }, `${d.label || d.id}${d.online ? "" : " (offline)"}`)),
     ...(b360.enabled ? [h("option", { value: "bulk360" }, "Bulk360 (paid)")] : []));
   $("sApp").replaceChildren(h("option", { value: "" }, "Console"), ...appsCache.map(c => h("option", { value: c.id }, c.name)));
+  try { $("sBrand").value ||= localStorage.getItem("getsms.brand") || ""; } catch {}
+  $("sApp").onchange = () => $("sBrandBox").classList.toggle("hide", !!$("sApp").value);
+  $("sApp").onchange();
 }
 $("sGo").onclick = async () => {
   showErr($("sErr")); $("sOut").textContent = "";
   try {
     const m = await api("/messages", { method: "POST", body: { to: $("sTo").value, body: $("sBody").value,
       device_id: $("sDev").value && $("sDev").value !== "bulk360" ? $("sDev").value : null,
-      route: $("sDev").value === "bulk360" ? "bulk360" : null, client_id: $("sApp").value || null } });
+      route: $("sDev").value === "bulk360" ? "bulk360" : null, client_id: $("sApp").value || null,
+      brand_name: $("sApp").value ? null : $("sBrand").value.trim() || null } });
+    try { localStorage.setItem("getsms.brand", $("sBrand").value.trim()); } catch {}
     $("sOut").textContent = `Queued for ${m.to} (${m.segments} SMS), id ${m.id}. Follow it under Messages.`;
     $("sBody").value = ""; $("sCount").textContent = "";
   } catch (e) { showErr($("sErr"), e); }

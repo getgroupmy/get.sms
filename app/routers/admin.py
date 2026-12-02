@@ -149,6 +149,7 @@ class ClientIn(BaseModel):
     device_ids: list[str] = Field(default_factory=list, max_length=20)
     receive_inbound: bool = False
     sender_name: str | None = Field(None, max_length=40)
+    brand_name: str | None = Field(None, max_length=40, description="SMS from the phones start with RM0 <brand>:")
     daily_limit: int | None = Field(None, ge=1, le=1_000_000)
     route: Literal["phones", "bulk360", "fallback"] = "phones"
     bulk360_account_id: str | None = Field(None, max_length=40, description="Pin its Bulk360 SMS to one account")
@@ -161,6 +162,7 @@ class ClientEdit(BaseModel):
     device_ids: list[str] | None = Field(None, max_length=20)
     receive_inbound: bool | None = None
     sender_name: str | None = Field(None, max_length=40)
+    brand_name: str | None = Field(None, max_length=40, description="Empty string: none")
     daily_limit: int | None = Field(None, ge=0, le=1_000_000, description="0 = no limit")
     active: bool | None = None
     route: Literal["phones", "bulk360", "fallback"] | None = None
@@ -170,6 +172,7 @@ class ClientEdit(BaseModel):
 def _client_out(db: Session, c: ApiClient) -> dict:
     return {"id": c.id, "name": c.name, "key_prefix": c.key_prefix, "webhook_url": c.webhook_url,
             "device_ids": c.device_ids or [], "receive_inbound": c.receive_inbound, "sender_name": c.sender_name,
+            "brand_name": c.brand_name,
             "daily_limit": c.daily_limit, "sent_today": service.sent_today(db, c.id), "active": c.active,
             "route": c.route or "phones", "bulk360_account_id": c.bulk360_account_id,
             "created_by": c.created_by, "created_at": iso(c.created_at)}
@@ -183,6 +186,13 @@ def _check_devices(db: Session, ids: list[str]) -> list[str]:
         if i not in out:
             out.append(i)
     return out
+
+
+def _check_brand(raw: str | None) -> str | None:
+    try:
+        return phones.clean_brand(raw)
+    except ValueError as exc:
+        raise HTTPException(422, f"brand_name: {exc}") from exc
 
 
 def _check_route(route: str) -> str:
@@ -216,7 +226,8 @@ def create_client(body: ClientIn, db: Session = Depends(get_db), ctx: Ctx = Depe
                   key_prefix=key[:10], webhook_url=str(body.webhook_url) if body.webhook_url else None,
                   webhook_secret=secret, device_ids=_check_devices(db, body.device_ids),
                   receive_inbound=body.receive_inbound, sender_name=(body.sender_name or "").strip() or None,
-                  daily_limit=body.daily_limit, route=_check_route(body.route),
+                  brand_name=_check_brand(body.brand_name), daily_limit=body.daily_limit,
+                  route=_check_route(body.route),
                   bulk360_account_id=_check_b360_account(db, body.bulk360_account_id), created_by=ctx.owner_tag)
     db.add(c)
     audit(db, ctx.actor, "client.created", c.id, c.name)
@@ -244,6 +255,8 @@ def edit_client(client_id: str, body: ClientEdit, db: Session = Depends(get_db),
         c.receive_inbound = body.receive_inbound
     if body.sender_name is not None:
         c.sender_name = body.sender_name.strip() or None
+    if body.brand_name is not None:
+        c.brand_name = _check_brand(body.brand_name)
     if body.daily_limit is not None:
         c.daily_limit = body.daily_limit or None
     if body.active is not None:
@@ -324,6 +337,7 @@ class ConsoleSend(BaseModel):
     device_id: str | None = Field(None, max_length=40)
     client_id: str | None = Field(None, max_length=40, description="Send as this app (its phones and limit)")
     route: Literal["phones", "bulk360", "fallback"] | None = None
+    brand_name: str | None = Field(None, max_length=40, description="Without an app: the brand after RM0")
 
 
 @router.post("/messages", status_code=202)
@@ -331,7 +345,8 @@ def console_send(body: ConsoleSend, db: Session = Depends(get_db), ctx: Ctx = De
     client = _client_for(db, ctx, body.client_id) if body.client_id else None
     try:
         m = service.enqueue(db, client=client, actor=ctx.actor, to=body.to, body=body.body, channel="console",
-                            device_id=body.device_id, priority=1, route=body.route)
+                            device_id=body.device_id, priority=1, route=body.route,
+                            brand=None if client else _check_brand(body.brand_name))
     except service.QueueError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
     audit(db, ctx.actor, "message.sent_from_console", m.id, phones.mask(m.to_phone))

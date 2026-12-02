@@ -33,6 +33,6 @@ def pair_phone(client, label="Office phone", install="install-1"):
 
 
 def new_app(client, **kw):
-    r = client.post("/admin/api/clients", json={"name": "get.ride", **kw}, headers=ADMIN)
+    r = client.post("/admin/api/clients", json={"name": "get.ride", "brand_name": "GET.ride", **kw}, headers=ADMIN)
     assert r.status_code == 201, r.text
     return r.json(), {"X-API-Key": r.json()["api_key"]}

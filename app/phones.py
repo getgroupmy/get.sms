@@ -42,6 +42,34 @@ def normalize(raw: str, default_cc: str = "") -> str:
     return "+" + digits
 
 
+BRAND_MAX = 20
+_BRAND_OK = re.compile(r"[\w .&'@+()/-]+")
+
+
+def clean_brand(raw: str | None) -> str | None:
+    """The brand name an app's SMS start with, or None; ValueError if it cannot be one."""
+    b = " ".join((raw or "").split())
+    if not b:
+        return None
+    if len(b) > BRAND_MAX:
+        raise ValueError(f"at most {BRAND_MAX} characters")
+    if not _BRAND_OK.fullmatch(b):
+        raise ValueError("letters, digits, spaces and . & ' @ + ( ) / - only")
+    return b
+
+
+def needs_brand(number: str) -> bool:
+    """Malaysian numbers: MCMC rules want "RM0 <brand>: " at the start of the SMS."""
+    return number.startswith("+60")
+
+
+def branded(number: str, brand: str | None, body: str) -> str:
+    """What a phone sends: "RM0 <brand>: <text>" to a Malaysian number, unless the text already starts with RM0."""
+    if not brand or not needs_brand(number) or body.lstrip()[:3].upper() == "RM0":
+        return body
+    return f"RM0 {brand}: {body}"
+
+
 def mask(phone: str) -> str:
     """+60123456789 -> +6012****789, as the gateway app's log shows it."""
     p = (phone or "").strip()

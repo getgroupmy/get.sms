@@ -298,6 +298,20 @@ Webhooks: `message.sent`, `message.failed`, `message.expired`, `message.cancelle
 signed `X-GetSMS-Signature: sha256=HMAC(secret, timestamp + "." + body)` with `X-GetSMS-Timestamp`,
 retried after 5 s, 30 s and 2 min. Message events never include the text.
 
+### Branding (Malaysian numbers)
+
+Malaysian rules (MCMC) want an SMS to start with the price and the sender's brand. Every SMS the
+gateway phones send to a `+60` number therefore starts with **`RM0 <brand>: `**, e.g.
+`RM0 GET.ride: Your GET.ride code is 547849. Do not share it.` Set the brand per app under
+**Apps → Edit → Brand name** (up to 20 characters; the Apps list shows it, or a red *needed*).
+
+- An app without a brand cannot send to `+60` numbers through the phones (`422`); other countries
+  need none and get none. Console sends without an app take a brand in the Send form.
+- Your `body` stays as you sent it; the phone gets the branded text. The prefix counts towards
+  `segments`. A text that already starts with `RM0` is left as it is.
+- Bulk360 adds its own `RM0` line, so SMS sent through Bulk360 (route `bulk360`, or `fallback` when
+  Bulk360 takes over) are not branded again.
+
 ### get.ride
 
 get.ride today queues SMS in its own `sms_outbox` (Supabase) for its own gateway phone. To move a

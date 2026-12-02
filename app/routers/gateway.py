@@ -68,7 +68,9 @@ def heartbeat(body: Heartbeat, db: Session = Depends(get_db), d: Device = Depend
 @router.post("/claim")
 def claim(body: Claim, db: Session = Depends(get_db), d: Device = Depends(require_device)):
     # Field names as get.ride's sms_outbox rows, which the app reads.
-    return [{"id": m.id, "channel": m.channel, "to_phone": m.to_phone, "body": m.body, "attempts": m.attempts}
+    # The text gets "RM0 <brand>: " in front for Malaysian numbers.
+    return [{"id": m.id, "channel": m.channel, "to_phone": m.to_phone, "body": service.phone_text(m),
+             "attempts": m.attempts}
             for m in service.claim(db, d, body.limit)]
 
 

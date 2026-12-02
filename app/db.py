@@ -65,6 +65,8 @@ class ApiClient(Base):
     device_ids: Mapped[list] = mapped_column(JSON, default=list)
     receive_inbound: Mapped[bool] = mapped_column(Boolean, default=False)  # gets SMS its phones receive
     sender_name: Mapped[str | None] = mapped_column(String(40))  # {app} in OTP texts
+    # Malaysian rules: an SMS from the phones to a +60 number starts with "RM0 <brand>: ".
+    brand_name: Mapped[str | None] = mapped_column(String(20))
     daily_limit: Mapped[int | None] = mapped_column(Integer)  # SMS per UTC day; None = no limit
     sms_otp: Mapped[dict | None] = mapped_column(JSON)  # OTP by SMS request settings (app/smsotp.py)
     # How its SMS leave: "phones" (the gateway phones), "bulk360" (the paid Bulk360 route), or
@@ -129,6 +131,7 @@ class Message(Base):
     device_id: Mapped[str | None] = mapped_column(ForeignKey("devices.id", ondelete="SET NULL"), index=True)
     pin_device_id: Mapped[str | None] = mapped_column(String(40))  # only this phone may send it
     route: Mapped[str] = mapped_column(String(20), default="phones")  # phones | bulk360 | fallback
+    brand: Mapped[str | None] = mapped_column(String(20))  # phones send "RM0 <brand>: " to +60 numbers
     provider: Mapped[str | None] = mapped_column(String(20))  # what sent it: "phone" or "bulk360"
     provider_ref: Mapped[str | None] = mapped_column(String(80), index=True)  # Bulk360's reference id
     delivery: Mapped[str | None] = mapped_column(String(20))  # Bulk360 report: delivered, undelivered, sent...
@@ -259,10 +262,11 @@ _ADDED_COLUMNS = {
                 "label_from_console": "BOOLEAN NOT NULL DEFAULT 0", "app_cert": "VARCHAR(64)",
                 "update_refused_code": "INTEGER"},
     "api_clients": {"sms_otp": "JSON", "route": "VARCHAR(20) NOT NULL DEFAULT 'phones'",
-                    "bulk360_account_id": "VARCHAR(40)"},
+                    "bulk360_account_id": "VARCHAR(40)", "brand_name": "VARCHAR(20)"},
     "messages": {"route": "VARCHAR(20) NOT NULL DEFAULT 'phones'", "provider": "VARCHAR(20)",
                  "provider_ref": "VARCHAR(80)", "delivery": "VARCHAR(20)", "delivery_error": "VARCHAR(20)",
-                 "delivered_at": "DATETIME", "operator": "VARCHAR(20)", "bulk360_account": "VARCHAR(40)"},
+                 "delivered_at": "DATETIME", "operator": "VARCHAR(20)", "bulk360_account": "VARCHAR(40)",
+                 "brand": "VARCHAR(20)"},
     "otps": {"source": "VARCHAR(20) NOT NULL DEFAULT 'api'"},
     "inbound": {"client_id": "VARCHAR(40)", "handled": "VARCHAR(120)", "provider": "VARCHAR(20)",
                 "to_number": "VARCHAR(32)", "provider_ref": "VARCHAR(80)"},
