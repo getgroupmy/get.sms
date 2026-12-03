@@ -157,7 +157,8 @@ Only one machine can serve `sms.getcdn.link`. To move it to the NAS, remove the
    `sms.getcdn.link` with service **HTTP** `sms:8080`. Copy its token into `TUNNEL_TOKEN`.
 4. Over SSH: `docker compose --profile tunnel up -d --build` (Container Manager's Project screen
    does not pass `--profile`).
-5. Check `https://sms.getcdn.link/health`. It returns `"status": "ok"` once a phone is online
+5. Check `https://sms.getcdn.link/health`. It answers `"service": "get.sms"` (so installers and monitors can
+   tell it from another program on the port) and `"status": "ok"` once a phone is online
    (`"no_phone_online"` before).
 
 No router port is opened and Cloudflare provides HTTPS. The `/v1/*` and `/gateway/*` paths must stay
