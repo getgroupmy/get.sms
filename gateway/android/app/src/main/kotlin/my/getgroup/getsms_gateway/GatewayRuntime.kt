@@ -99,6 +99,13 @@ object GatewayRuntime {
                         GatewayService.stop(app)
                         result.success(null)
                     }
+                    "phoneStatus" -> result.success(
+                        try {
+                            PhoneStatus.read(app)
+                        } catch (_: Exception) {
+                            emptyMap<String, Any?>()
+                        },
+                    )
                     "appBuild" -> result.success(AppUpdater.versionCode(app))
                     "appCert" -> result.success(
                         try {

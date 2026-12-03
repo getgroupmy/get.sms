@@ -127,6 +127,16 @@ class GatewayEngine extends ChangeNotifier {
   DateTime? _retryAt;
   DateTime? _lastHeartbeat;
 
+  /// Battery and network for the admin page; never stops a heartbeat.
+  Future<Map<String, Object?>?> _phoneStatus() async {
+    try {
+      final s = await platform.phoneStatus().timeout(const Duration(seconds: 3));
+      return s.isEmpty ? null : s;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// When an SMS last came to be sent or was received (or the gateway
   /// started): how quiet it is, for [pollAfter].
   DateTime _lastWork = DateTime.fromMillisecondsSinceEpoch(0);
@@ -221,6 +231,7 @@ class GatewayEngine extends ChangeNotifier {
     try {
       if (_device == null || _lastHeartbeat == null || now.difference(_lastHeartbeat!) >= heartbeatEvery) {
         final c = config();
+        final status = await _phoneStatus();
         final hb = await backend.heartbeat(
           deviceId: c.deviceId,
           label: c.label,
@@ -229,6 +240,7 @@ class GatewayEngine extends ChangeNotifier {
           appBuild: appBuild,
           appCert: appCert,
           updateRefused: _refusedCode,
+          status: status,
         );
         _device = hb.device;
         _lastHeartbeat = now;

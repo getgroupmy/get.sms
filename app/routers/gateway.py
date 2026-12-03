@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from .. import service
+from .. import alerts, service
 from ..auth import require_device
 from ..db import Device, get_db
 
@@ -27,6 +27,17 @@ class Pair(BaseModel):
     app_version: str | None = Field(None, max_length=40)
 
 
+class PhoneStatus(BaseModel):
+    """What the app reads about the phone; every field optional."""
+    battery: int | None = Field(None, ge=0, le=100)
+    charging: bool | None = None
+    operator: str | None = Field(None, max_length=40)
+    network_type: str | None = Field(None, max_length=20, description="2G, 3G, 4G, 5G, Wi-Fi calling")
+    signal_level: int | None = Field(None, ge=0, le=4)
+    signal_dbm: int | None = Field(None, ge=-150, le=0)
+    internet: str | None = Field(None, max_length=20, description="wifi, mobile, ethernet, other, none")
+
+
 class Heartbeat(BaseModel):
     label: str | None = Field(None, max_length=80)
     sim_number: str | None = Field(None, max_length=32)
@@ -35,6 +46,7 @@ class Heartbeat(BaseModel):
     app_cert: str | None = Field(None, pattern=r"^[0-9a-fA-F]{64}$", description="SHA-256 of its signing certificate")
     update_refused: int | None = Field(None, ge=1, le=2_100_000_000,
                                        description="A build it downloaded but found signed with another key")
+    status: PhoneStatus | None = None
 
 
 class Claim(BaseModel):
@@ -61,8 +73,11 @@ def pair(body: Pair, db: Session = Depends(get_db)):
 
 @router.post("/heartbeat")
 def heartbeat(body: Heartbeat, db: Session = Depends(get_db), d: Device = Depends(require_device)):
-    return service.heartbeat(db, d, body.label, body.sim_number, body.app_version, body.app_build,
-                             body.app_cert, body.update_refused)
+    out = service.heartbeat(db, d, body.label, body.sim_number, body.app_version, body.app_build,
+                            body.app_cert, body.update_refused)
+    if body.status is not None:
+        alerts.phone_status(db, d, body.status.model_dump(exclude_none=True))
+    return out
 
 
 @router.post("/claim")

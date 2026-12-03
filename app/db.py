@@ -101,6 +101,11 @@ class Device(Base):
     sent_count: Mapped[int] = mapped_column(Integer, default=0)
     failed_count: Mapped[int] = mapped_column(Integer, default=0)
     received_count: Mapped[int] = mapped_column(Integer, default=0)
+    # Battery and network as the app last reported them (app/alerts.py), and the battery levels
+    # already alerted for in this discharge (cleared once charging).
+    status: Mapped[dict | None] = mapped_column(JSON)
+    status_at: Mapped[datetime | None] = mapped_column(DateTime)
+    battery_alerted: Mapped[list | None] = mapped_column(JSON)
 
 
 class Pairing(Base):
@@ -260,7 +265,8 @@ def init_db() -> None:
 _ADDED_COLUMNS = {
     "devices": {"app_build": "INTEGER", "update_requested": "BOOLEAN NOT NULL DEFAULT 0",
                 "label_from_console": "BOOLEAN NOT NULL DEFAULT 0", "app_cert": "VARCHAR(64)",
-                "update_refused_code": "INTEGER"},
+                "update_refused_code": "INTEGER", "status": "JSON", "status_at": "DATETIME",
+                "battery_alerted": "JSON"},
     "api_clients": {"sms_otp": "JSON", "route": "VARCHAR(20) NOT NULL DEFAULT 'phones'",
                     "bulk360_account_id": "VARCHAR(40)", "brand_name": "VARCHAR(20)"},
     "messages": {"route": "VARCHAR(20) NOT NULL DEFAULT 'phones'", "provider": "VARCHAR(20)",

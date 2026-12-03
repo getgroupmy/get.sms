@@ -197,6 +197,40 @@ This needs `SMS_GITHUB_TOKEN` in `.env`: a fine-grained GitHub token for `getgro
 **Actions: read and write**. GitHub requires a token to download build files even from a public
 repository. Restart get.sms after adding it.
 
+### Battery, network, alerts and the hourly report
+
+With app 1.2.0 or later, each phone reports its battery (and whether it is charging), its mobile
+network (carrier, 2G/3G/4G/5G, signal 0–4 and dBm, of the SIM that sends SMS) and how it reaches the
+internet (Wi-Fi or mobile data) once a minute. The **Overview** and **Phones** tables show them; a
+phone with an older app shows "app too old".
+
+**Phones → Alerts and reports by SMS** (owners, admins, operators):
+
+- **Send to**: up to 10 numbers, and a **brand name** for the `RM0 <brand>:` that SMS to Malaysian
+  numbers start with.
+- **Battery alerts** at one or more levels, e.g. `50, 20, 10`: when a phone that is not charging falls
+  to a level, one SMS names the phone, its battery and its network. Each level alerts once; charging
+  the phone (or 5 points back above the level) arms it again.
+- **Hourly report**: just after each hour in which SMS went out, the SMS sent in that hour, today and
+  this month, overall, by channel and by phone (Bulk360 as one), and the failed ones:
+
+  ```
+  get.sms report 19:00-20:00 3 Dec
+  Sent hour/today/month
+  All: 3/4/5
+  otp: 2/3/3
+  transactional: 1/1/1
+  Samsung S25Ultra: 2/3/4
+  Bulk360: 1/1/1
+  Failed hour/today: 1/1
+  ```
+
+  Hours, days and months are in `SMS_TIMEZONE` (`Asia/Kuala_Lumpur` unless set). The card previews
+  this hour so far and can send a test SMS or the report at once.
+
+Alerts and reports go out like any SMS: from the phones, or "Phones, then Bulk360" when Bulk360 is set
+up. They use the channels `alert` and `report`, which the report itself does not count.
+
 ### In-app updates
 
 Phones update the Gateway app themselves, from the APK on `/app`:

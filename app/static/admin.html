@@ -30,6 +30,9 @@
   .pill { display:inline-block; padding:1px 9px; border-radius:99px; font-size:12px; font-weight:600; border:1px solid currentColor; white-space:nowrap; }
   .sent,.online,.on { color:var(--ok); } .failed,.offline { color:var(--bad); } .sending,.queued { color:var(--info); }
   .expired,.cancelled,.paused { color:var(--mute); }
+  .bars { display:inline-flex; gap:2px; align-items:flex-end; height:12px; margin-left:6px; vertical-align:-1px; }
+  .bars i { width:4px; background:currentColor; opacity:.25; border-radius:1px; } .bars i.f { opacity:1; }
+  .low { color:var(--bad); font-weight:600; } .mid { color:var(--warn); font-weight:600; }
   input, select, textarea { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); width:100%; }
   textarea { min-height:90px; }
   label { display:block; font-size:12px; color:var(--mute); margin:10px 0 4px; }
@@ -136,6 +139,10 @@
           <div id="apkMsg" class="mute"></div>
         </div>
       </div>
+    </div>
+    <div class="card" id="alertsCard">
+      <h2>Alerts and reports by SMS</h2>
+      <div id="alertsBody" class="mute">Loading…</div>
     </div>
   </section>
 
@@ -384,6 +391,23 @@ $("tokenForm").addEventListener("submit", async e => {
 $("signOutTop").onclick = signOut;
 
 // --- overview -------------------------------------------------------------------------
+function battery(d) {
+  const b = d.status && d.status.battery;
+  if (b == null) return h("span", { class: "mute" }, d.status ? "—" : "app too old");
+  const ch = d.status.charging, cls = ch ? "on" : b <= 20 ? "low" : b <= 50 ? "mid" : "";
+  return h("span", { class: "nowrap " + cls, title: ch ? "Charging" : "Not charging" }, `${b}%${ch ? " ⚡" : ""}`);
+}
+function network(d) {
+  const st = d.status || {};
+  if (!st.operator && !st.network_type && st.signal_level == null) return h("span", { class: "mute" }, "—");
+  const lvl = st.signal_level;
+  const bars = lvl == null ? "" : h("span", { class: "bars", title: `Signal ${lvl}/4${st.signal_dbm != null ? `, ${st.signal_dbm} dBm` : ""}` },
+    ...[1, 2, 3, 4].map(i => h("i", { class: i <= lvl ? "f" : "", style: `height:${i * 3}px` })));
+  const net = [st.operator, st.network_type].filter(Boolean).join(" ");
+  const inet = { wifi: "Wi-Fi", mobile: "mobile data", ethernet: "Ethernet", none: "no internet" }[st.internet] || st.internet;
+  return h("div", {}, h("div", { class: "nowrap" }, net || "—", bars),
+    inet ? h("div", { class: "mute", style: "font-size:12px" }, "internet: " + inet) : "");
+}
 function phoneState(d) { return !d.enabled ? pill("paused") : d.online ? pill("online") : pill("offline"); }
 async function loadOverview() {
   const o = await api("/overview");
@@ -398,8 +422,9 @@ async function loadOverview() {
     s("expired (24 h)", d.expired), s("received (24 h)", d.received));
   if (may("devices.view")) {
     devicesCache = (await api("/devices")).devices;
-    tbl($("ovPhones"), ["Phone", "SIM", "State", "Last seen", "Sent", "Failed", "Received"], devicesCache.map(x => h("tr", {},
+    tbl($("ovPhones"), ["Phone", "SIM", "State", "Battery", "Network", "Last seen", "Sent", "Failed", "Received"], devicesCache.map(x => h("tr", {},
       h("td", {}, x.label || x.id), h("td", { class: "nowrap" }, x.sim_number || ""), h("td", {}, phoneState(x)),
+      h("td", {}, battery(x)), h("td", {}, network(x)),
       h("td", { class: "nowrap" }, ago(x.last_seen_at)), h("td", {}, x.sent), h("td", {}, x.failed), h("td", {}, x.received))),
       "No phone paired yet: open Phones.");
   }
@@ -577,9 +602,10 @@ async function loadPhones() {
   loadApk().catch(e => { $("apkInfo").textContent = e.message; });
   devicesCache = (await api("/devices")).devices;
   const manage = may("devices.manage");
-  tbl($("phones"), ["Phone", "SIM", "State", "Last seen", "App", "Sent / failed / received", ""], devicesCache.map(d => h("tr", {},
+  tbl($("phones"), ["Phone", "SIM", "State", "Battery", "Network", "Last seen", "App", "Sent / failed / received", ""], devicesCache.map(d => h("tr", {},
     h("td", {}, h("div", {}, d.label || ""), h("div", { class: "mute mono" }, d.id)),
     h("td", { class: "nowrap" }, d.sim_number || ""), h("td", {}, phoneState(d)),
+    h("td", {}, battery(d)), h("td", {}, network(d)),
     h("td", { class: "nowrap" }, ago(d.last_seen_at)),
     h("td", {}, h("div", { class: "nowrap" }, (d.app_version || "") + (d.app_build ? ` (${d.app_build})` : "")),
       d.update_state === "needs_reinstall" ? h("span", { class: "pill failed", title: "The app on the download page is signed with another key than this phone's app, so Android will not install it as an update. Uninstall the app on the phone, install it from /app and pair it again (once)." }, "needs reinstall")
@@ -591,6 +617,45 @@ async function loadPhones() {
       h("button", { class: "btn", onclick: () => api(`/devices/${d.id}`, { method: "PATCH", body: { enabled: !d.enabled } }).then(loadPhones) }, d.enabled ? "Pause" : "Resume"),
       h("button", { class: "btn danger", onclick: () => removePhone(d) }, "Remove")] : ""))),
     "No phone paired yet.");
+  loadAlerts().catch(e => { $("alertsBody").textContent = e.message; });
+}
+async function loadAlerts() {
+  const a = await api("/alerts"), manage = may("devices.manage"), box = $("alertsBody");
+  const intro = h("p", { style: "margin-top:0" }, "SMS to the numbers below when a phone's battery runs low, and a count of the SMS sent every hour. They go out like any SMS (phones, or Bulk360 when no phone can), starting “RM0 Brand:” for Malaysian numbers. Times are in " + a.timezone + ".");
+  const numbers = h("textarea", { style: "min-height:60px", placeholder: "One number per line, e.g. 012-345 6789", disabled: !manage }, a.numbers.join("\n"));
+  const brand = h("input", { value: a.brand || "", maxlength: 20, placeholder: "e.g. GET", style: "max-width:240px", disabled: !manage });
+  const batOn = h("input", { type: "checkbox", checked: a.battery_on, disabled: !manage });
+  const levels = h("input", { value: a.battery_levels.join(", "), placeholder: "e.g. 50, 20, 10", style: "max-width:240px", disabled: !manage });
+  const repOn = h("input", { type: "checkbox", checked: a.report_on, disabled: !manage });
+  const preview = h("div", { class: "preview mute" }, "…");
+  const msg = h("span", { class: "mute" }), err = h("div", { class: "err" });
+  api("/alerts/report").then(r => preview.textContent = r.text).catch(() => {});
+  const save = async () => {
+    showErr(err); msg.textContent = "";
+    try {
+      await api("/alerts", { method: "PUT", body: { numbers: numbers.value.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean),
+        brand: brand.value.trim(), battery_on: batOn.checked, battery_levels: levels.value.split(/[\s,;%]+/).filter(Boolean).map(Number),
+        report_on: repOn.checked } });
+      msg.textContent = "Saved."; loadAlerts();
+    } catch (e) { showErr(err, e); }
+  };
+  const sendNow = async what => {
+    showErr(err); msg.textContent = "";
+    try { const r = await api(`/alerts/send?what=${what}`, { method: "POST" }); msg.textContent = `Queued for ${r.queued} number${r.queued === 1 ? "" : "s"}: see Messages.`; }
+    catch (e) { showErr(err, e); }
+  };
+  box.classList.remove("mute");
+  box.replaceChildren(intro,
+    h("label", {}, "Send to (up to 10 numbers)"), numbers,
+    h("label", {}, "Brand name (after RM0, for Malaysian numbers)"), brand,
+    h("label", { class: "check", style: "margin-top:14px" }, batOn, "Battery alerts"),
+    h("label", {}, "Alert when a phone that is not charging falls to (%; one SMS per level until it is charged)"), levels,
+    h("label", { class: "check", style: "margin-top:14px" }, repOn, "Hourly report (only for hours in which SMS went out)"),
+    h("label", {}, "This hour so far, as it would be sent (sent in the hour / today / this month)"), preview,
+    err, manage ? h("div", { class: "bar", style: "margin-top:12px" },
+      h("button", { class: "btn primary", onclick: save }, "Save"),
+      h("button", { class: "btn", onclick: () => sendNow("test") }, "Send a test SMS"),
+      h("button", { class: "btn", onclick: () => sendNow("report") }, "Send this report now"), msg) : "");
 }
 async function updatePhone(d) {
   if (!await ask("Update the app on this phone?", `${d.label || d.id} installs the Gateway app from the download page at its next check-in (within a minute while online), then carries on. The first time, someone has to tap Update on the phone.`, "Update")) return;

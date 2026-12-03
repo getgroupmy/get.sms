@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     # A number typed without "+" and starting with 0 gets this country code
     # (012-345 6789 -> +60123456789). Empty: such numbers are refused.
     default_country_code: str = "60"
+    timezone: str = "Asia/Kuala_Lumpur"  # hourly reports: hours, days and months in this zone
 
     # --- queue --------------------------------------------------------------
     max_attempts: int = 3  # a message that failed this many times is "failed"

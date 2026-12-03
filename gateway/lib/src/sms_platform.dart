@@ -45,6 +45,11 @@ abstract class SmsPlatform {
   /// This app's versionCode (null when Android does not say).
   Future<int?> appBuild();
 
+  /// Battery, mobile network and internet connection, for the admin page:
+  /// battery (0-100), charging, operator, network_type (2G…5G), signal_level
+  /// (0-4), signal_dbm, internet (wifi, mobile…). What Android does not say is left out.
+  Future<Map<String, Object?>> phoneStatus();
+
   /// SHA-256 of this app's signing certificate (null when Android does not say).
   Future<String?> appCert();
 
@@ -144,6 +149,17 @@ class MethodChannelSmsPlatform implements SmsPlatform {
       return (await _methods.invokeMethod<num>('appBuild'))?.toInt();
     } on PlatformException {
       return null;
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>> phoneStatus() async {
+    try {
+      return await _methods.invokeMapMethod<String, Object?>('phoneStatus') ?? const {};
+    } on PlatformException {
+      return const {};
+    } on MissingPluginException {
+      return const {};
     }
   }
 

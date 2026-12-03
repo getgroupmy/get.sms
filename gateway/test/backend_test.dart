@@ -46,6 +46,8 @@ void main() {
     expect(jsonDecode(seen[2].body), {'id': 'msg_1', 'ok': false, 'error': 'No mobile service.'});
     await b.receive('dev_1', IncomingSms(id: 'p1', from: '+6019', body: 'STOP', at: DateTime.utc(2026, 12, 1, 10)));
     expect(jsonDecode(seen[3].body), {'from': '+6019', 'body': 'STOP', 'received_at': '2026-12-01T10:00:00.000Z'});
+    await b.heartbeat(deviceId: 'install', status: {'battery': 41, 'charging': true});
+    expect(jsonDecode(seen[4].body)['status'], {'battery': 41, 'charging': true});
     expect(seen.every((r) => r.headers['X-Device-Key'] == 'k' * 64), isTrue);
   });
 
