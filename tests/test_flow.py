@@ -7,7 +7,8 @@ from tests.conftest import ADMIN, new_app, pair_phone
 
 
 def test_health_and_console_need_sign_in(client):
-    assert client.get("/health").status_code == 200
+    r = client.get("/health")
+    assert r.status_code == 200 and r.json()["service"] == "get.sms"
     assert client.get("/admin/api/overview").status_code == 401
     assert client.get("/admin").status_code == 200
     assert client.get("/guide").status_code == 200

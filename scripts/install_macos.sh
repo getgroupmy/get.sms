@@ -156,7 +156,9 @@ sudo launchctl print "system/$LABEL" >/dev/null 2>&1 || sudo launchctl bootstrap
 # --- check ------------------------------------------------------------------------------
 say "Starting get.sms on http://127.0.0.1:$PORT"
 for _ in $(seq 1 20); do
-  if body="$(curl -fsS "http://127.0.0.1:$PORT/health" 2>/dev/null)"; then
+  # Only get.sms's own answer counts, not another program that took the port meanwhile.
+  if body="$(curl -fsS "http://127.0.0.1:$PORT/health" 2>/dev/null)" && \
+     printf '%s' "$body" | grep -q '"service":"get.sms"'; then
     say "Running: $body"
     say "It now starts by itself at boot and restarts if it stops."
     PUBLIC="$(env_get SMS_PUBLIC_URL)"

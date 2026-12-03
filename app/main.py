@@ -68,12 +68,13 @@ app.include_router(bulk360_router.router)
 
 @app.get("/health", tags=["system"])
 def health():
-    """Up, and whether any phone can send right now (no secrets, no counts of messages)."""
+    """Up, and whether any phone can send right now (no secrets, no counts of messages).
+    "service" names get.sms, so an installer or monitor can tell it from another program on the port."""
     with session_scope() as db:
         devices = db.scalars(select(Device)).all()
         online = sum(1 for d in devices if d.enabled and service.is_online(d))
-    return {"status": "ok" if online else "no_phone_online", "version": VERSION, "phones_online": online,
-            "bulk360": bulk360.enabled()}
+    return {"service": "get.sms", "status": "ok" if online else "no_phone_online", "version": VERSION,
+            "phones_online": online, "bulk360": bulk360.enabled()}
 
 
 @app.get("/", include_in_schema=False)
