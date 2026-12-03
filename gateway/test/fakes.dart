@@ -36,6 +36,7 @@ class FakeBackend implements GatewayBackend {
   final appBuilds = <int?>[];
   final appCerts = <String?>[];
   final refusals = <int?>[];
+  final statuses = <Map<String, Object?>?>[];
 
   @override
   Future<GatewayHeartbeat> heartbeat({
@@ -46,9 +47,11 @@ class FakeBackend implements GatewayBackend {
     int? appBuild,
     String? appCert,
     int? updateRefused,
+    Map<String, Object?>? status,
   }) async {
     _maybeFail();
     heartbeats.add(deviceId);
+    statuses.add(status);
     appBuilds.add(appBuild);
     appCerts.add(appCert);
     refusals.add(updateRefused);
@@ -134,6 +137,12 @@ class FakeSms implements SmsPlatform {
   void onResume(Future<void> Function() resume) => this.resume = resume;
 
   int? build = 3;
+
+  /// What the phone says about its battery and network.
+  Map<String, Object?> status = const {'battery': 80, 'charging': false, 'operator': 'Maxis', 'network_type': '5G'};
+
+  @override
+  Future<Map<String, Object?>> phoneStatus() async => status;
   bool canInstall = true;
   int installSettingsOpened = 0;
 

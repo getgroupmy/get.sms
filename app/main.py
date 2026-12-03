@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import select
 
-from . import bulk360, service
+from . import alerts, bulk360, service
 from .auth import GatewayRefused, gateway_refused_handler
 from .config import get_settings
 from .db import Device, init_db, session_scope
@@ -30,6 +30,10 @@ def _background() -> None:
             service.housekeeping()
         except Exception:  # noqa: BLE001
             log.exception("housekeeping failed")
+        try:
+            alerts.tick()  # the hourly SMS report, once each hour
+        except Exception:  # noqa: BLE001
+            log.exception("hourly report failed")
         _stop.wait(30)
 
 

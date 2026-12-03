@@ -21,6 +21,7 @@ abstract class GatewayBackend {
     int? appBuild,
     String? appCert,
     int? updateRefused,
+    Map<String, Object?>? status,
   });
 
   /// The next jobs routed to this gateway, marked as sending.
@@ -82,8 +83,10 @@ class HttpGatewayBackend implements GatewayBackend {
     int? appBuild,
     String? appCert,
     int? updateRefused,
+    Map<String, Object?>? status,
   }) async {
     final row = await _post('heartbeat', {
+      'status': ?status,
       'label': label,
       'sim_number': simNumber,
       'app_version': appVersion,

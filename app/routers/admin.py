@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, HttpUrl
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from .. import bulk360, crypto, phones, service
+from .. import alerts, bulk360, crypto, phones, service
 from ..auth import hash_password, need, new_api_key, require_admin
 from ..db import (
     AdminUser,
@@ -68,7 +68,53 @@ def _device_out(d: Device) -> dict:
             "created_at": iso(d.created_at), "sent": d.sent_count,
             "failed": d.failed_count, "received": d.received_count, "app_build": d.app_build,
             "update_available": service.app_update_for(d) is not None, "update_requested": d.update_requested,
-            "update_state": service.update_state(d), "app_cert": d.app_cert}
+            "update_state": service.update_state(d), "app_cert": d.app_cert,
+            "status": d.status, "status_at": iso(d.status_at)}
+
+
+# --- alerts and the hourly report (app/alerts.py) ------------------------------------------------
+class AlertsIn(BaseModel):
+    numbers: list[str] | None = Field(None, max_length=20)
+    brand: str | None = Field(None, max_length=40)
+    battery_on: bool | None = None
+    battery_levels: list[int] | None = Field(None, max_length=20)
+    report_on: bool | None = None
+
+
+@router.get("/alerts")
+def alerts_get(db: Session = Depends(get_db), _: Ctx = Depends(need("devices.view"))):
+    return alerts.get(db) | {"timezone": service.get_settings().timezone}
+
+
+@router.put("/alerts")
+def alerts_put(body: AlertsIn, db: Session = Depends(get_db), ctx: Ctx = Depends(need("devices.manage"))):
+    try:
+        saved = alerts.save(db, body.model_dump(exclude_unset=True), ctx.actor)
+    except alerts.AlertsError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return saved | {"timezone": service.get_settings().timezone}
+
+
+@router.get("/alerts/report")
+def alerts_report(db: Session = Depends(get_db), _: Ctx = Depends(need("devices.view"))):
+    """This hour's report so far, as it would be sent."""
+    return {"text": alerts.report_now(db)}
+
+
+@router.post("/alerts/send")
+def alerts_send(what: Literal["test", "report"], db: Session = Depends(get_db),
+                ctx: Ctx = Depends(need("devices.manage"))):
+    """A test SMS, or this hour's report so far, to the alert numbers now."""
+    cfg = alerts.get(db)
+    if not cfg["numbers"]:
+        raise HTTPException(422, "no numbers to send to: add them and save first")
+    text = alerts.report_now(db) if what == "report" else \
+        "get.sms test: battery alerts and hourly reports for the gateway phones come to this number."
+    n = alerts.send(db, cfg, text, "report" if what == "report" else "alert")
+    audit(db, ctx.actor, "alerts.sent_now", detail=what)
+    if not n:
+        raise HTTPException(422, "nothing could be queued: check the brand name and that a phone or Bulk360 can send")
+    return {"queued": n}
 
 
 @router.get("/devices")

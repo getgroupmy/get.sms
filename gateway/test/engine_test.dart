@@ -47,6 +47,15 @@ void main() {
     expect(engine.log.entries.map((e) => e.text).join('\n'), isNot(contains('1234')));
   });
 
+  test('the heartbeat carries the battery and network', () async {
+    await engine.start();
+    expect(server.statuses.single, {'battery': 80, 'charging': false, 'operator': 'Maxis', 'network_type': '5G'});
+    phone.status = const {};
+    now = now.add(const Duration(minutes: 2));
+    await engine.tick();
+    expect(server.statuses.last, isNull); // nothing known: nothing sent
+  });
+
   test('heartbeats once a minute, not every round', () async {
     await engine.start();
     now = now.add(const Duration(seconds: 30));
