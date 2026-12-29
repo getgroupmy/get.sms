@@ -15,7 +15,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, pc-linux]
     defaults:
       run:
         working-directory: gateway
@@ -32,7 +32,7 @@ jobs:
 
   apk:
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, pc-linux]
     permissions:
       contents: write
     defaults:
